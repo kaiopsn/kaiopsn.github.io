@@ -1,7 +1,7 @@
 // FinanceApp — Service Worker (offline-first, caminhos relativos)
 // IMPORTANTE: a cada atualização, troque o número de VERSION abaixo.
 // Isso faz o app detectar a nova versão e mostrar "Atualização disponível".
-const VERSION = 'v99';
+const VERSION = 'v100';
 const CACHE = 'financeapp-' + VERSION;
 const PRECACHE = [
   './',
@@ -13,6 +13,7 @@ const PRECACHE = [
   'fonts/fraunces.woff2',
   'fonts/fraunces-italic.woff2',
   'icon-192.png',
+  'apple-touch-icon.png',
   'icon-512.png',
   'icon-512-maskable.png',
   'marcas.js'
