@@ -2694,7 +2694,7 @@
       <h2>Resumo mensal</h2>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Mês</th><th>Gastos</th><th>Entradas</th><th>Investido</th><th>Sobra</th><th>Em conta</th></tr></thead>
+          <thead><tr><th>Mês</th><th>Gastos</th><th>Entradas</th><th>Guardado</th><th>Resultado</th><th>Em conta</th></tr></thead>
           <tbody id="anualTbody"></tbody>
           <tfoot id="anualTfoot"></tfoot>
         </table>
@@ -3094,8 +3094,8 @@ function ansSpent(t, month, year, cat) {
   return `Em <strong>${monthsFull[m]}/${y}</strong>:<br>
     • Gastos: <span class="num neg">${fmt(d.gastos)}</span> em ${d.items.length} lançamentos<br>
     • Entradas: <span class="num pos">${fmt(d.entradas)}</span><br>
-    • Sobra (entradas − gastos): <span class="num ${cls}">${fmt(d.sobra)}</span><br>
-    • Investido: <span class="num">${fmt(d.investido)}</span> — não conta como gasto`;
+    • Resultado (entradas − gastos): <span class="num ${cls}">${fmt(d.sobra)}</span><br>
+    • Guardado: <span class="num">${fmt(d.investido)}</span> — não conta como gasto`;
 }
 
 function ansTop(t, month, year, cat) {
@@ -3185,22 +3185,17 @@ function ansBalance(t, month, year) {
   const y = year || currentYear;
   if (month != null) {
     const d = getMonthData(y, month);
-    const cls = d.saldo >= 0 ? 'pos' : 'neg';
-    return `Saldo de <strong>${monthsFull[month]}/${y}</strong>: <span class="num ${cls}">${fmt(d.saldo)}</span><br>
-      Cálculo: ${fmt(d.entradas)} (entradas) − ${fmt(d.gastos)} (gastos) − ${fmt(d.investido)} (investido)`;
+    const cls = d.sobra >= 0 ? 'pos' : 'neg';
+    return `Resultado de <strong>${monthsFull[month]}/${y}</strong>: <span class="num ${cls}">${fmt(d.sobra)}</span><br>
+      Cálculo: ${fmt(d.entradas)} (entradas) − ${fmt(d.gastos)} (gastos)${Math.abs(d.investido) >= 0.005 ? `. ${d.investido > 0 ? `Disso, ${fmt(d.investido)} foram guardados` : `Você resgatou ${fmt(-d.investido)} dos investimentos`}` : ''}`;
   }
-  // Saldo do ano
-  let totG=0, totE=0, totI=0;
-  for (let mm = 0; mm < 12; mm++) {
-    const d = getMonthData(y, mm);
-    totG += d.gastos; totE += d.entradas; totI += d.investido;
-  }
-  const sal = totE - totG - totI;
-  const cls = sal >= 0 ? 'pos' : 'neg';
-  return `Saldo de <strong>${y}</strong>: <span class="num ${cls}">${fmt(sal)}</span><br>
-    • Entradas: <span class="num pos">${fmt(totE)}</span><br>
-    • Gastos: <span class="num neg">${fmt(totG)}</span><br>
-    • Investido: <span class="num">${fmt(totI)}</span>`;
+  // Ano: só meses que já aconteceram, a mesma conta do Anual (v103)
+  const a = computeYTD(y, 11), cls = a.sobra >= 0 ? 'pos' : 'neg';
+  if (a.ate < 0) return `${y} ainda não começou.`;
+  return `Resultado de <strong>${y}</strong>${a.ate < 11 ? ` (até ${monthsFull[a.ate].toLowerCase()})` : ''}: <span class="num ${cls}">${fmt(a.sobra)}</span><br>
+    • Entradas: <span class="num pos">${fmt(a.entradas)}</span><br>
+    • Gastos: <span class="num neg">${fmt(a.gastos)}</span><br>
+    • Guardado: <span class="num">${fmt(a.investido)}</span> — não conta como gasto`;
 }
 
 function ansCompare(t) {
@@ -3226,8 +3221,8 @@ function ansCompare(t) {
     • Gastos ${monthsFull[a]}: <span class="num">${fmt(da.gastos)}</span><br>
     • Gastos ${monthsFull[b]}: <span class="num">${fmt(db_.gastos)}</span><br>
     • Diferença: <span class="num ${cls}">${fmt(Math.abs(diffG))}</span> (${sym} em ${monthsFull[a]})<br>
-    • Saldo ${monthsFull[a]}: <span class="num ${da.saldo>=0?'pos':'neg'}">${fmt(da.saldo)}</span><br>
-    • Saldo ${monthsFull[b]}: <span class="num ${db_.saldo>=0?'pos':'neg'}">${fmt(db_.saldo)}</span>`;
+    • Resultado de ${monthsFull[a]}: <span class="num ${da.sobra>=0?'pos':'neg'}">${fmt(da.sobra)}</span><br>
+    • Resultado de ${monthsFull[b]}: <span class="num ${db_.sobra>=0?'pos':'neg'}">${fmt(db_.sobra)}</span>`;
 }
 
 function ansSummary(t, year) {
@@ -3954,8 +3949,8 @@ window.renderGastos = function() {
   document.getElementById('mainStats').innerHTML = `
     <div class="card"><div class="label">Entradas</div><div class="value pos anim-num" data-value="${d.entradas}">${fmt(d.entradas)}</div></div>
     <div class="card"><div class="label">Gastos</div><div class="value neg anim-num" data-value="${d.gastos}">${fmt(d.gastos)}</div></div>
-    <div class="card"><div class="label">Investido</div><div class="value invest anim-num" data-value="${d.investido}">${fmt(d.investido)}</div></div>
-    <div class="card"><div class="label">Saldo</div><div class="value anim-num ${d.saldo >= 0 ? 'pos':'neg'}" data-value="${d.saldo}">${fmt(d.saldo)}</div></div>
+    <div class="card"><div class="label">Guardado</div><div class="value invest anim-num" data-value="${d.investido}">${fmt(d.investido)}</div></div>
+    <div class="card"><div class="label">Resultado do mês</div><div class="value anim-num ${d.sobra >= 0 ? 'pos':'neg'}" data-value="${d.sobra}">${fmt(d.sobra)}</div></div>
   `;
   if (typeof animateNumbers === 'function') animateNumbers(document.getElementById('mainStats'));
 
@@ -4769,7 +4764,7 @@ function decorateKPIsWithComparison() {
   const comps = {
     gastos: variation(d.gastos, prev.gastos),
     entradas: variation(d.entradas, prev.entradas),
-    saldo: variation(d.saldo, prev.saldo),
+    resultado: variation(d.sobra, prev.sobra),
     investido: variation(d.investido, prev.investido),
   };
 
@@ -4780,8 +4775,8 @@ function decorateKPIsWithComparison() {
     let pct = null, isGood = null;
     if (label.includes('gasto')) { pct = comps.gastos; isGood = pct < 0; }
     else if (label.includes('entrada') || label.includes('renda')) { pct = comps.entradas; isGood = pct > 0; }
-    else if (label.includes('saldo')) { pct = comps.saldo; isGood = pct > 0; }
-    else if (label.includes('invest')) { pct = comps.investido; isGood = pct > 0; }
+    else if (label.includes('resultado')) { pct = comps.resultado; isGood = pct > 0; }
+    else if (label.includes('guardado')) { pct = comps.investido; isGood = pct > 0; }
 
     if (pct === null) return;
     // Remover badge anterior se houver
@@ -6210,7 +6205,7 @@ if (document.readyState === 'loading') {
 
 <script>
 // ── [17] Versão visível ─────────────────────────────────────────────────
-const APP_VERSION = 'v102';
+const APP_VERSION = 'v103';
 // Data fixa do release (antes era new Date() — mostrava sempre "hoje",
 // o que não informa nada). Atualize junto com APP_VERSION a cada release.
 const APP_BUILD_DATE = '2026-09-24';
@@ -7096,6 +7091,10 @@ function sanitizeData(data) {
     data.chatHistory = data.chatHistory.filter(m => obj(m) && typeof m.html === 'string');
     if (!obj(data.paidStatus)) data.paidStatus = {};
     if (data.custoVidaMensal != null) { const v = safeNum(data.custoVidaMensal, 0); data.custoVidaMensal = v > 0 ? v : null; }
+    if (data.metaGuardar != null) {   // v103: quanto guardar por mês (valor fixo ou % do que entra)
+      const g = data.metaGuardar, v = obj(g) ? safeNum(g.valor, 0) : 0, pct = obj(g) && g.tipo === 'pct';
+      if (v > 0 && !(pct && v > 100)) data.metaGuardar = { tipo: pct ? 'pct' : 'valor', valor: v }; else delete data.metaGuardar;
+    }
     // v69: categorias aprendidas e avisos dispensados do Radar
     if (data.catAprendidas != null) {
       const ca = {};
@@ -8612,9 +8611,9 @@ function renderDashboard() {
 
   document.getElementById('dashKPIs').innerHTML = `
     <div class="card featured">
-      <div class="label">Saldo do mês</div>
-      <div class="value ${cur.saldo >= 0 ? 'pos' : 'neg'}">${fmt(cur.saldo)}</div>
-      <div class="sub">Entradas − Gastos − Investido</div>
+      <div class="label">Resultado do mês</div>
+      <div class="value ${cur.sobra >= 0 ? 'pos' : 'neg'}">${fmt(cur.sobra)}</div>
+      <div class="sub">entradas − gastos</div>
     </div>
     <div class="card">
       <div class="label">Entradas</div>
@@ -8627,7 +8626,7 @@ function renderDashboard() {
       <div class="sub ${varCls}">${varTxt || `${cur.items.length} lançamentos`}</div>
     </div>
     <div class="card">
-      <div class="label">Investido</div>
+      <div class="label">Guardado</div>
       <div class="value invest">${fmt(cur.investido)}</div>
       <div class="sub">Reserva + RF + RV</div>
     </div>
@@ -8720,7 +8719,7 @@ function renderInsights(cur, prev) {
   if (cur.sobra >= 0 && cur.saldo < 0 && cur.investido > 0) {
     insights.push({
       icon: '💰',
-      title: 'Você investiu além da sobra',
+      title: 'Você guardou mais do que o resultado do mês',
       desc: `${fmt(Math.abs(cur.saldo))} vieram do que você já tinha em conta. Não é perda: o valor continua no seu patrimônio.`
     });
   }
@@ -8848,8 +8847,8 @@ function renderGastos() {
   document.getElementById('mainStats').innerHTML = `
     <div class="card"><div class="label">Entradas</div><div class="value pos">${fmt(d.entradas)}</div></div>
     <div class="card"><div class="label">Gastos</div><div class="value neg">${fmt(d.gastos)}</div></div>
-    <div class="card"><div class="label">Investido</div><div class="value invest">${fmt(d.investido)}</div></div>
-    <div class="card"><div class="label">Saldo</div><div class="value ${d.saldo >= 0 ? 'pos':'neg'}">${fmt(d.saldo)}</div></div>
+    <div class="card"><div class="label">Guardado</div><div class="value invest">${fmt(d.investido)}</div></div>
+    <div class="card"><div class="label">Resultado do mês</div><div class="value ${d.sobra >= 0 ? 'pos':'neg'}">${fmt(d.sobra)}</div></div>
   `;
 
   let filtered = d.items;
@@ -8985,8 +8984,8 @@ function renderAnual() {
   document.getElementById('anualStats').innerHTML = `
     <div class="card"><div class="label">Entradas${ate}</div><div class="value pos">${fmt(totE)}</div>${projSub(cheioE)}</div>
     <div class="card"><div class="label">Gastos${ate}</div><div class="value neg">${fmt(totG)}</div>${projSub(cheioG)}</div>
-    <div class="card"><div class="label">Investido${ate}</div><div class="value invest">${fmt(totI)}</div>${projSub(cheioI)}</div>
-    <div class="card"><div class="label">Sobra${ate}</div><div class="value ${totSaldo >= 0 ? 'pos' : 'neg'}">${fmt(totSaldo)}</div>${projSub(cheioS)}</div>
+    <div class="card"><div class="label">Guardado${ate}</div><div class="value invest">${fmt(totI)}</div>${projSub(cheioI)}</div>
+    <div class="card"><div class="label">Resultado${ate}</div><div class="value ${totSaldo >= 0 ? 'pos' : 'neg'}">${fmt(totSaldo)}</div>${projSub(cheioS)}</div>
   `;
 
   const ctx = document.getElementById('anualChart').getContext('2d');
@@ -8999,7 +8998,7 @@ function renderAnual() {
         // meses de projeção em tom claro
         { label: 'Entradas', data: months.map((_, i) => getMonthData(currentYear, i).entradas), backgroundColor: months.map((_, i) => i > lim ? '#10b98140' : '#10b981') },
         { label: 'Gastos', data: months.map((_, i) => getMonthData(currentYear, i).gastos), backgroundColor: months.map((_, i) => i > lim ? '#ef444440' : '#ef4444') },
-        { label: 'Investido', data: months.map((_, i) => getMonthData(currentYear, i).investido), backgroundColor: months.map((_, i) => i > lim ? '#f59e0b40' : '#f59e0b') }
+        { label: 'Guardado', data: months.map((_, i) => getMonthData(currentYear, i).investido), backgroundColor: months.map((_, i) => i > lim ? '#f59e0b40' : '#f59e0b') }
       ]
     },
     options: { responsive: true, plugins: { legend: { position: 'bottom' } } }
@@ -9354,7 +9353,7 @@ function openInvestClassModal(id) {
       <input id="icColor" type="color" value="${escapeHtml(cor)}" style="height:40px"></div>
     <div class="input-group"${atual && !(safeNum(atual.opening, 0) > 0) ? ' style="display:none"' : ''}><label>${atual ? 'Já tinha aplicado antes de usar o app (saldo inicial)' : 'Quanto já tem nela hoje (opcional)'}</label>
       <input id="icOpening" type="text" inputmode="decimal" placeholder="0,00" value="${atual && safeNum(atual.opening, 0) > 0 ? escapeHtml(fmtInput(atual.opening)) : ''}">
-      <small class="muted" style="display:block;margin-top:4px;font-size:0.75rem">Entra no patrimônio, mas não conta como aporte de nenhum mês — não sai da sua conta nem mexe na sua sobra.</small></div>
+      <small class="muted" style="display:block;margin-top:4px;font-size:0.75rem">Entra no patrimônio, mas não conta como aporte de nenhum mês — não sai da sua conta nem mexe no resultado do mês.</small></div>
     <label style="display:flex;gap:10px;align-items:flex-start;font-size:0.9rem;cursor:pointer;margin-top:4px">
       <input id="icReserve" type="checkbox" ${atual && atual.reserve ? 'checked' : ''} style="margin-top:3px">
       <span>É minha <strong>reserva de emergência</strong><br><span class="muted" style="font-size:0.8rem">Dinheiro guardado para imprevistos. A Início mostra quantos meses de gastos ele cobre.</span></span>
@@ -10443,7 +10442,7 @@ function updateContextBar() {
     const d = getMonthData(currentYear, currentMonth);
     // v65: mesmo número do cartão "Sobra do mês" (entradas − gastos)
     const sobraCls = d.sobra >= 0 ? 'pos' : 'neg';
-    meta.innerHTML = `Sobra: <span class="${sobraCls}" style="font-weight:600">${fmt(d.sobra)}</span>`;
+    meta.innerHTML = `Resultado: <span class="${sobraCls}" style="font-weight:600">${fmt(d.sobra)}</span>`;
   }
 }
 function setupContextBar() {
@@ -11322,8 +11321,8 @@ window.renderGastos = function() {
   document.getElementById('mainStats').innerHTML = `
     <div class="card"><div class="label">Entradas</div><div class="value pos anim-num" data-value="${d.entradas}">${fmt(d.entradas)}</div></div>
     <div class="card"><div class="label">Gastos</div><div class="value neg anim-num" data-value="${d.gastos}">${fmt(d.gastos)}</div></div>
-    <div class="card"><div class="label">Investido</div><div class="value invest anim-num" data-value="${d.investido}">${fmt(d.investido)}</div></div>
-    <div class="card"><div class="label">Saldo</div><div class="value anim-num ${d.saldo >= 0 ? 'pos':'neg'}" data-value="${d.saldo}">${fmt(d.saldo)}</div></div>
+    <div class="card"><div class="label">Guardado</div><div class="value invest anim-num" data-value="${d.investido}">${fmt(d.investido)}</div></div>
+    <div class="card"><div class="label">Resultado do mês</div><div class="value anim-num ${d.sobra >= 0 ? 'pos':'neg'}" data-value="${d.sobra}">${fmt(d.sobra)}</div></div>
   `;
   animateNumbers(document.getElementById('mainStats'));
 
@@ -11442,7 +11441,7 @@ window.renderDashboard = function() {
       : (taxaSobra == null ? 'entradas − gastos' : `${taxaSobra}% das entradas`);
     dashKPIs.innerHTML = `
       <div class="card">
-        <div class="label">Sobra do mês</div>
+        <div class="label">Resultado do mês</div>
         <div class="value ${sobraCls} anim-num" data-value="${cur.sobra}">${fmt(cur.sobra)}</div>
         <div class="sub">${sobraSub}</div>
       </div>
@@ -11457,7 +11456,7 @@ window.renderDashboard = function() {
         <div class="sub">${cur.items.length} lançamento${cur.items.length === 1 ? '' : 's'}</div>
       </div>
       <div class="card">
-        <div class="label">Investido</div>
+        <div class="label">Guardado</div>
         <div class="value invest anim-num" data-value="${cur.investido}">${fmt(cur.investido)}</div>
         <div class="sub">${cur.investido < 0 ? 'resgatado para a conta' : 'foi para o patrimônio, não é gasto'}</div>
       </div>
@@ -11579,8 +11578,8 @@ window.renderGastos = function() {
         statsEl.innerHTML = `
           <div class="card"><div class="label">Entradas</div><div class="value pos anim-num" data-value="${d.entradas}">${fmt(d.entradas)}</div></div>
           <div class="card"><div class="label">Gastos</div><div class="value neg anim-num" data-value="${d.gastos}">${fmt(d.gastos)}</div></div>
-          <div class="card"><div class="label">Investido</div><div class="value invest anim-num" data-value="${d.investido}">${fmt(d.investido)}</div></div>
-          <div class="card"><div class="label">Sobra do mês</div><div class="value anim-num ${d.sobra >= 0 ? 'pos':'neg'}" data-value="${d.sobra}">${fmt(d.sobra)}</div></div>
+          <div class="card"><div class="label">Guardado</div><div class="value invest anim-num" data-value="${d.investido}">${fmt(d.investido)}</div></div>
+          <div class="card"><div class="label">Resultado do mês</div><div class="value anim-num ${d.sobra >= 0 ? 'pos':'neg'}" data-value="${d.sobra}">${fmt(d.sobra)}</div></div>
         `;
         if (typeof animateNumbers === 'function') animateNumbers(statsEl);
       }
@@ -12019,7 +12018,7 @@ function renderYTDPanel() {
     : (y.taxa >= 20 ? 'Ótimo — acima de 20%' : y.taxa >= 10 ? 'Bom — meta ideal: 20%' : 'Abaixo do recomendado (20%)');
   panel.innerHTML = `
     <div class="ytd-card">
-      <div class="ytd-label">Sobra no ano</div>
+      <div class="ytd-label">Resultado no ano</div>
       <div class="ytd-value ${sCls}">${fmt(y.sobra)}</div>
       <div class="ytd-sub">Entradas − gastos de janeiro a ${mesLabel} · ${currentYear}${y.investido > 0 ? ` · ${fmt(y.investido)} foram investidos` : ''}</div>
     </div>
@@ -12574,51 +12573,83 @@ function renderHomeHero() {
 }
 
 // Faixa de apoio da Início: "Livre para gastar" (por dia) + "Patrimônio total".
+// ── v103 · LIVRE PARA GASTAR: uma fórmula só ────────────────────────────
+// entradas do mês − fixos e parcelas − gastos do dia a dia − o que vai guardar.
+// Conta o mês inteiro: salário e contas que ainda vão cair já entram. "Guardar"
+// é o maior entre a meta (db.metaGuardar) e o que já foi guardado; a meta não
+// vale para meses passados. Orçamento por categoria é outra coisa e não entra.
+function metaGuardarDe(entradas) {
+  const g = db.metaGuardar;
+  return !g ? 0 : g.tipo === 'pct' ? Math.round(entradas * g.valor) / 100 : g.valor;
+}
+function livreParaGastar(y, m) {
+  const d = getMonthData(y, m), h = new Date(), t = y * 12 + m, tH = h.getFullYear() * 12 + h.getMonth(), atual = t === tH;
+  const soma = l => l.reduce((a, i) => a + i.value, 0), futuro = l => atual ? soma(l.filter(i => diaNoMes(i, y, m) > h.getDate())) : 0;
+  const ehConta = i => i.type === 'fixo' || i.type === 'parc';
+  const contas = d.items.filter(ehConta), avulsos = d.items.filter(i => !ehConta(i));
+  const guardado = d.investido, meta = t >= tH ? metaGuardarDe(d.entradas) : 0;
+  const guardar = meta > 0 ? (guardado >= 0 ? Math.max(meta, guardado) : meta + guardado) : guardado;   // resgate volta a ficar livre
+  const livre = d.entradas - d.gastos - guardar;
+  const dias = atual ? new Date(y, m + 1, 0).getDate() - h.getDate() + 1 : null;
+  return { entradas: d.entradas, aEntrar: futuro(d.income), contas: soma(contas), aCair: futuro(contas), avulsos: soma(avulsos), avulsosFuturos: futuro(avulsos),
+    guardado, meta, guardar, resultado: d.sobra, livre, atual, passado: t < tH, dias, porDia: dias ? livre / dias : null, vazio: !d.entradas && !d.gastos };
+}
+function orcamentoDoMes(y, m) {
+  const cs = (db.categories || []).filter(c => c.budget > 0), g = groupByCat(getMonthData(y, m).items);
+  return cs.length ? { total: cs.reduce((a, c) => a + c.budget, 0), usado: cs.reduce((a, c) => a + (g[c.name] || 0), 0) } : null;
+}
+// Textos do cartão — os mesmos no computador e no celular
+function livreTexto(y, m) {
+  const l = livreParaGastar(y, m), mes = monthsFull[m].toLowerCase();
+  if (l.vazio) return { valor: fmt(0), sufixo: '', sub: `Registre as entradas e os gastos de ${mes} para ver quanto pode gastar`, neg: false };
+  if (l.livre < -0.004) {
+    if (l.resultado >= 0) return { valor: fmt(0), sufixo: '', neg: false, sub: l.guardado >= l.guardar - 0.004 ? `O que sobrou em ${mes} já foi guardado` : `Para guardar ${fmt(l.guardar)}, faltam ${fmt(-l.livre)}` };
+    return { valor: '−' + fmt(-l.livre), sufixo: '', neg: true, sub: l.entradas > 0 ? `Os gastos${l.guardar > 0.004 ? ' e o que você quer guardar' : ''} passam o que entra em ${mes}` : `Ainda não há entradas em ${mes}` };
+  }
+  if (l.atual) return { valor: fmt(l.porDia), sufixo: ' /dia', neg: false, sub: `faltam ${l.dias} dia${l.dias === 1 ? '' : 's'} · ${fmt(l.livre)} até o fim de ${mes}` };
+  return { valor: fmt(l.livre), sufixo: '', neg: false, sub: l.passado ? `ficou livre em ${mes}` : `previsto para ${mes}` };
+}
+function openLivreModal() {
+  const y = currentYear, m = currentMonth, l = livreParaGastar(y, m), mes = monthsFull[m].toLowerCase(), g = db.metaGuardar, orc = orcamentoDoMes(y, m);
+  const lin = (nome, sub, v, cls) => `<div class="pt-l ${cls || ''}"><div>${nome}${sub ? `<small>${sub}</small>` : ''}</div><b>${v < 0 ? '−' : ''}${fmt(Math.abs(v))}</b></div>`;
+  const subG = l.meta > 0
+    ? (l.guardado >= l.meta - 0.004 ? `meta de ${fmt(l.meta)} cumprida` : l.guardado > 0.004 ? `já guardou ${fmt(l.guardado)} de ${fmt(l.meta)}` : l.guardado < -0.004 ? `meta de ${fmt(l.meta)}, menos ${fmt(-l.guardado)} que você resgatou` : 'sua meta do mês')
+    : l.guardado < -0.004 ? 'resgatado dos investimentos' : l.guardado > 0.004 ? 'já foi para os investimentos' : 'nada definido';
+  modal.show('Livre para gastar', `
+    <div class="pt">
+      ${lin(`Entradas de ${mes}`, l.aEntrar > 0.004 ? `${fmt(l.aEntrar)} ainda vão entrar` : '', l.entradas)}
+      ${lin('Contas fixas e parcelas', l.aCair > 0.004 ? `${fmt(l.aCair)} ainda vão cair` : '', -l.contas)}
+      ${lin('Gastos do dia a dia', l.avulsosFuturos > 0.004 ? `${fmt(l.avulsosFuturos)} com data futura` : '', -l.avulsos)}
+      ${lin(l.guardar < -0.004 ? 'Resgatado' : 'Para guardar', subG, -l.guardar)}
+      ${lin(l.passado ? `Ficou livre em ${mes}` : 'Livre para gastar', '', l.livre, 'pt-f')}
+      ${l.atual && l.livre > 0.004 ? `<p class="pt-n">São ${fmt(l.porDia)} por dia, contando hoje, até o fim do mês.</p>` : ''}
+      ${orc ? `<p class="pt-n">Seus orçamentos por categoria ficam à parte: usou ${fmt(orc.usado)} de ${fmt(orc.total)}. <button type="button" class="link-btn" onclick="modal.close(); navTo('categorias')">Ver orçamentos</button></p>` : ''}
+    </div>
+    <div class="input-group" style="margin-top:16px"><label for="mgValor">Quanto quero guardar por mês (opcional)</label>
+      <div class="mg-linha"><input id="mgValor" type="text" inputmode="decimal" placeholder="vazio = não separar nada" value="${g ? escapeHtml(g.tipo === 'pct' ? String(g.valor).replace('.', ',') : fmtInput(g.valor)) : ''}">
+        <select id="mgTipo" aria-label="Como calcular"><option value="valor">reais</option><option value="pct" ${g && g.tipo === 'pct' ? 'selected' : ''}>% do que entra</option></select></div>
+      <small class="muted" style="display:block;margin-top:4px;font-size:.75rem">O app separa esse valor antes de dizer quanto está livre. Ele não move dinheiro nem lança aporte.</small></div>`, {
+    confirmLabel: 'Salvar',
+    onConfirm: () => {
+      const raw = document.getElementById('mgValor').value.replace('%', '').trim(), tipo = document.getElementById('mgTipo').value;
+      if (!raw) delete db.metaGuardar;
+      else {
+        const v = parseMoneyBR(raw);
+        if (!Number.isFinite(v) || v < 0 || (tipo === 'pct' && v > 100)) { toast(tipo === 'pct' ? 'Use uma porcentagem de 0 a 100' : 'Valor inválido, ex.: 500,00', 'error'); return false; }
+        if (v > 0) db.metaGuardar = { tipo, valor: v }; else delete db.metaGuardar;
+      }
+      saveDB();
+      renderAll();
+      toast(db.metaGuardar ? 'Meta de guardar salva' : 'Sem meta de guardar', 'success');
+    }
+  });
+}
+window.openLivreModal = openLivreModal;
 function renderHomeExtras() {
   const kpis = document.getElementById('dashKPIs');
   if (!kpis) return;
   const cur = getMonthData(currentYear, currentMonth);
-  const byCat = groupByCat(cur.items);
-  const mes = monthsFull[currentMonth].toLowerCase();
-
-  // Livre para gastar: respeita orçamentos, senão é o que entrou menos o que saiu.
-  const withBudget = (db.categories || []).filter(c => c.budget > 0);
-  let base;
-  if (withBudget.length) {
-    const tot = withBudget.reduce((a, c) => a + c.budget, 0);
-    const spent = withBudget.reduce((a, c) => a + (byCat[c.name] || 0), 0);
-    base = tot - spent;
-  } else {
-    base = cur.entradas - cur.gastos - cur.investido; // sobra do mês
-  }
-
-  const now = new Date();
-  const isCurrentMonth = (currentYear === now.getFullYear() && currentMonth === now.getMonth());
-  const daysInMonth = new Date(currentYear, currentMonth + 1, 0).getDate();
-  const diasRestantes = isCurrentMonth ? Math.max(1, daysInMonth - now.getDate() + 1) : null;
-
-  let spendValue, spendSuffix = '', spendSub, spendNeg = false;
-  if (base <= 0 && !withBudget.length && cur.entradas === 0 && cur.gastos === 0) {
-    spendValue = fmt(0);
-    spendSub = `Registre as entradas e os gastos de ${mes} para ver quanto pode gastar`;
-  } else if (base <= 0) {
-    spendValue = fmt(0); spendNeg = true;
-    if (withBudget.length) {
-      spendSub = `Orçamento de ${mes} esgotado — ${fmt(Math.abs(base))} acima`;
-    } else if (cur.sobra >= 0 && cur.investido > 0) {
-      // não é gasto demais: a sobra do mês foi para investimentos
-      spendNeg = false;
-      spendSub = `O que sobrou em ${mes} já foi investido`;
-    } else {
-      spendSub = `Seus gastos passaram ${fmt(Math.abs(base))} do que entrou em ${mes}`;
-    }
-  } else if (isCurrentMonth) {
-    spendValue = fmt(base / diasRestantes); spendSuffix = ' /dia';
-    spendSub = `faltam ${diasRestantes} dia${diasRestantes === 1 ? '' : 's'} · ${fmt(base)} até o fim de ${mes}`;
-  } else {
-    spendValue = fmt(base);
-    spendSub = `disponível em ${mes}`;
-  }
+  const lv = livreTexto(currentYear, currentMonth);
 
   let extras = document.getElementById('homeExtras');
   if (!extras) {
@@ -12629,12 +12660,12 @@ function renderHomeExtras() {
   extras.className = 'home-extras';
   extras.removeAttribute('style');
   extras.innerHTML = `
-    <div class="card spend-card">
+    <div class="card spend-card" role="button" tabindex="0" style="cursor:pointer" onclick="openLivreModal()" onkeydown="if(event.key==='Enter') openLivreModal()">
       <div>
-        <div class="label">Livre para gastar</div>
-        <div class="sub">${spendSub}</div>
+        <div class="label">Livre para gastar ›</div>
+        <div class="sub">${lv.sub}</div>
       </div>
-      <div class="value ${spendNeg ? 'neg' : 'pos'}">${spendValue}<span class="spend-suffix">${spendSuffix}</span></div>
+      <div class="value ${lv.neg ? 'neg' : 'pos'}">${lv.valor}<span class="spend-suffix">${lv.sufixo}</span></div>
     </div>
     ${renderMoneyPanel(cur)}
   `;
@@ -15337,13 +15368,8 @@ function ansPossoGastar() {
   const { Y, M, D, mes } = assistHoje();
   const d = getMonthData(Y, M);
   if (!d.entradas && !d.gastos) return `Ainda não tenho entradas nem gastos de ${mes}. Registre o salário em <strong>+ → Entrada</strong> e eu calculo quanto sobra para gastar.`;
-  const comOrc = (db.categories || []).filter(c => c.budget > 0);
-  const porCat = groupByCat(d.items);
-  const base = comOrc.length
-    ? comOrc.reduce((a, c) => a + c.budget, 0) - comOrc.reduce((a, c) => a + (porCat[c.name] || 0), 0)
-    : d.entradas - d.gastos - d.investido;
-  const dias = new Date(Y, M + 1, 0).getDate() - D + 1;
-  const regra = comOrc.length ? 'pelos seus orçamentos' : 'entradas − gastos − o que você investiu';
+  const l = livreParaGastar(Y, M), base = l.livre, dias = l.dias;   // v103: a mesma conta da Início
+  const regra = l.guardar > 0.004 ? `entradas − gastos − ${fmt(l.guardar)} para guardar` : l.guardar < -0.004 ? 'entradas − gastos + o que você resgatou' : 'entradas − gastos do mês';
   if (base <= 0) return tom(
     `Pelas contas de ${mes}, não sobra nada para gastar: faltam ${fmt(Math.abs(base))} (${regra}).`,
     `Hmm, ${mes} já está no vermelho em ${fmt(Math.abs(base))} (${regra}). Hora de segurar a carteira.`);
@@ -16391,7 +16417,7 @@ function abrirConferirSaldos(sugestao) {   // 'acerto' = a diferença não é re
         <input id="cfDevValor" type="text" inputmode="decimal" placeholder="0,00" aria-label="Valor que talvez devolva">
         <select id="cfDevOnde" aria-label="Onde está esse dinheiro">${optsOnde}</select>
       </div>
-      <p class="conferir-nota">Se esse dinheiro foi lançado como <strong>entrada</strong>, ele também aparece na sobra do mês — toque em <strong>Entradas</strong> em Gastos do mês para editar ou excluir.</p>
+      <p class="conferir-nota">Se esse dinheiro foi lançado como <strong>entrada</strong>, ele também aparece no resultado do mês — toque em <strong>Entradas</strong> em Gastos do mês para editar ou excluir.</p>
     </div>`, {
     confirmLabel: 'Salvar conferência',
     onConfirm: () => salvarConferencia()
@@ -16630,7 +16656,7 @@ window.conferirNovoLugar = conferirNovoLugar;
         <strong>${y}</strong>
         <button type="button" ${prox == null ? 'disabled' : `onclick="setCurrentYear(${Number(prox)})"`} aria-label="Próximo ano">›</button>
       </div>
-      <div class="an-cards an-cel">${card('Entrou', E, 'pos')}${card('Saiu', G, 'neg')}${card('Guardou', I, 'invest')}${card(S >= 0 ? 'Sobrou' : 'Faltou', Math.abs(S), S >= 0 ? 'pos' : 'neg')}</div>
+      <div class="an-cards an-cel">${card('Entrou', E, 'pos')}${card('Saiu', G, 'neg')}${card('Guardou', I, 'invest')}${card('Resultado', S, S >= 0 ? 'pos' : 'neg')}</div>
       <p class="an-resumo an-cel">${resumo}</p>
       <section class="panel an-cel"><h2>Mês a mês</h2><p class="an-dica">Toque num mês para ver a conta, o patrimônio e abrir os lançamentos.</p><div id="anMeses"></div></section>
       <section class="panel an-cel"><h2>Entradas e gastos</h2><div class="an-graf"><canvas id="anChartM" aria-label="Entradas e gastos por mês"></canvas></div></section>`;
@@ -18409,17 +18435,15 @@ button.ios-mini { cursor: pointer; }
     const partes = contas.map(x => ({ v: x.v, cor: x.c.cor })).concat(classes.map(x => ({ v: x.v, cor: x.c.color })));
     const base = partes.reduce((a, x) => a + Math.max(0, x.v), 0) || 1;
     const barra = partes.filter(x => x.v > 0).map(x => `<span style="flex:${(x.v / base).toFixed(4)};background:${escura(x.cor) ? 'var(--text)' : safeColor(x.cor)}"></span>`).join('');
-    // "Livre para gastar": o mesmo cartão da Início de sempre (renderHomeExtras)
-    const sc = document.querySelector('#homeExtras .spend-card');
-    const livreV = sc ? sc.querySelector('.value') : null, livreS = sc ? sc.querySelector('.sub') : null;
-    const livre = livreV ? `<div class="ios-livre"><div><div class="ios-livre-l">Livre para gastar</div><div class="ios-livre-s">${esc(livreS ? livreS.textContent : '')}</div></div>
-      <div class="ios-livre-v${livreV.classList.contains('neg') ? ' neg' : ''}">${livreV.innerHTML}</div></div>` : '';
+    const lv = livreTexto(Y, M), orc = orcamentoDoMes(Y, M);   // v103: toque abre a conta
+    const livre = `<div class="ios-livre"><div><div class="ios-livre-l">Livre para gastar ›</div><div class="ios-livre-s">${lv.sub}</div>${orc ? `<div class="ios-livre-s">Orçamentos: usou ${Math.round(orc.usado / orc.total * 100)}%</div>` : ''}</div>
+      <div class="ios-livre-v${lv.neg ? ' neg' : ''}">${lv.valor}<small>${lv.sufixo}</small></div></div>`;
     const topo = `<div class="ios-titulo">Olá${nome() ? ', ' + esc(nome()) : ''}</div>
       <div class="ios-card ios-hero" role="button" tabindex="0" onclick="navTo('investimentos')">
         <div class="ios-l">Patrimônio líquido</div><div class="ios-v">${fmt(patr)}</div>
         ${barra ? `<div class="ios-barra">${barra}</div>` : ''}
         <div class="ios-s">${det.fatura > 0.004 ? `Já sem ${fmt(det.fatura)} de fatura em aberto · ` : ''}${dev > 0 ? `Sem os ${fmt(dev)} que talvez você devolva · ` : ''}${Y * 12 + M === agoraT ? 'hoje' : `fim de ${mes}`}${aMerc ? '' : ''}</div>
-      </div>${livre ? `<div class="ios-card" style="margin-top:12px;padding:14px 18px">${livre}</div>` : ''}${avisos()}`;
+      </div><div class="ios-card" role="button" tabindex="0" style="margin-top:12px;padding:14px 18px;cursor:pointer" onclick="openLivreModal()" onkeydown="if(event.key==='Enter') openLivreModal()">${livre}</div>${avisos()}`;
 
     // Contas: cada conta e cada caixinha/investimento
     const hojeD = new Date().getDate(), atual = Y * 12 + M === agoraT;
@@ -18568,7 +18592,7 @@ button.ios-mini { cursor: pointer; }
     el.innerHTML = `<div class="ios-mini3">
         <div class="ios-mini"><span>Gastos</span><b class="neg">${fmt(d.gastos)}</b></div>
         <button type="button" class="ios-mini" onclick="fxEntradas()"><span>Entradas ›</span><b class="pos">${fmt(d.entradas)}</b></button>
-        <div class="ios-mini"><span>Sobra</span><b class="${d.sobra >= 0 ? '' : 'neg'}">${fmt(d.sobra)}</b></div>
+        <div class="ios-mini"><span>Resultado</span><b class="${d.sobra >= 0 ? '' : 'neg'}">${fmt(d.sobra)}</b></div>
         ${Math.abs(d.investido) >= 0.005 ? `<div class="ios-mini"><span>Guardado</span><b style="color:var(--invest)">${fmt(d.investido)}</b></div>` : ''}
       </div>
       <label class="ios-busca"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>
@@ -19570,7 +19594,7 @@ button.ios-mini { cursor: pointer; }
     el.innerHTML = `<div class="ios-mini3">
         <div class="ios-mini"><span>Gastos</span><b class="neg">${fmt(d.gastos)}</b>${atual && Math.abs(d.gastos - ateHoje) >= 0.005 ? `<small>${fmt(ateHoje)} até hoje</small>` : ''}</div>
         <button type="button" class="ios-mini" onclick="gsTipo('entrada')"><span>Entradas</span><b class="pos">${fmt(d.entradas)}</b></button>
-        <div class="ios-mini"><span>Sobra</span><b class="${d.sobra >= 0 ? '' : 'neg'}">${fmt(d.sobra)}</b></div>
+        <div class="ios-mini"><span>Resultado</span><b class="${d.sobra >= 0 ? '' : 'neg'}">${fmt(d.sobra)}</b></div>
         ${Math.abs(d.investido) >= 0.005 ? `<div class="ios-mini"><span>Guardado</span><b style="color:var(--invest)">${fmt(d.investido)}</b></div>` : ''}
       </div>
       ${atual && Math.abs(d.gastos - ateHoje) >= 0.005 ? `<p class="ios-nota" style="margin:-4px 6px 10px">${fmt(d.gastos - ateHoje)} ainda vão sair este mês (fixos, parcelas e lançamentos com data futura).</p>` : ''}
@@ -19754,6 +19778,8 @@ window.faturaRotulo = function (it, y, m, on, curto) {
 .pt-f { color: var(--text); font-weight: 600; } .pt-f b { font-weight: 700; }
 .pt-n { margin: 8px 0 0; color: var(--text-muted); font-size: .82rem; line-height: 1.45; }
 .pt-panel { margin-top: 16px; }
+.mg-linha { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+.mg-linha select { width: auto; }
 </style>
 </body>
 </html>
