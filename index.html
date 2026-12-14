@@ -6210,7 +6210,7 @@ if (document.readyState === 'loading') {
 
 <script>
 // ── [17] Versão visível ─────────────────────────────────────────────────
-const APP_VERSION = 'v100';
+const APP_VERSION = 'v101';
 // Data fixa do release (antes era new Date() — mostrava sempre "hoje",
 // o que não informa nada). Atualize junto com APP_VERSION a cada release.
 const APP_BUILD_DATE = '2026-09-24';
@@ -6918,6 +6918,11 @@ function sanitizeData(data) {
         const ok = obj(c.market) && Number.isFinite(c.market.value) && c.market.value >= 0 &&
           typeof c.market.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(c.market.date);
         if (!ok) delete c.market;
+      }
+      if (c.marketAnteriores != null) {   // v101
+        const lst = (Array.isArray(c.marketAnteriores) ? c.marketAnteriores : []).filter(a => obj(a) && Number.isFinite(a.value) && a.value >= 0 && typeof a.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(a.date))
+          .map(a => ({ value: a.value, date: a.date })).slice(-60);
+        if (lst.length) c.marketAnteriores = lst; else delete c.marketAnteriores;
       }
       if (c.target != null) { const t = safeNum(c.target, NaN); if (t > 0 && t <= 100) c.target = t; else delete c.target; }
       const saneiaAncoraClasse = a => {   // v87/v88
@@ -7814,14 +7819,14 @@ function comprasCreditoComFatura(t0, t1) {
 // Itens da fatura que FECHA em (y, m), por forma de pagamento.
 function comprasCreditoDoMes(y, m) {
   const alvo = y * 12 + m, por = {};
-  comprasCreditoComFatura(alvo - 1, alvo).filter(c => c.tf === alvo)
+  comprasCreditoComFatura(alvo - 2, alvo).filter(c => c.tf === alvo)   // v101: −2 por causa da "próxima fatura"
     .forEach(c => { (por[c.metodo] = por[c.metodo] || []).push(c.it); });
   return por;
 }
 // Faturas PAGAS em (y, m): as que vencem nesse mês.
 function faturasPagasEm(y, m) {
   const alvo = y * 12 + m, por = {};
-  comprasCreditoComFatura(alvo - 2, alvo).filter(c => c.tv === alvo)
+  comprasCreditoComFatura(alvo - 3, alvo).filter(c => c.tv === alvo)   // v101: −3 (fecha no mês seguinte, vence no outro e foi adiada)
     .forEach(c => { (por[c.metodo] = por[c.metodo] || []).push(c); });
   return Object.entries(por).map(([metodo, cs]) => ({
     metodo, compraY: Math.floor(cs[0].tf / 12), compraM: cs[0].tf % 12, fechaDia: cs[0].fecha,
@@ -8133,12 +8138,12 @@ function getCarteira(y, m) {
 // Valor de mercado informado por classe: c.market = { value, date }. Depois da
 // data informada, os aportes e resgates da classe entram por cima — o valor
 // não "envelhece" a cada aporte. Sem valor informado, vale o aplicado (custo).
-function fluxoClasseDepois(classId, dataIso) {
+function fluxoClasseDepois(classId, dataIso, ateT) {
   const d0 = isoDay(dataIso);
   if (!d0) return 0;
   const [y0, m0] = d0.split('-').map(Number);
   const ini = y0 * 12 + (m0 - 1);
-  const f = investFimAtual(), fim = f.y * 12 + f.m;
+  const f = investFimAtual(), fim = ateT != null ? ateT : f.y * 12 + f.m;   // v101: ateT = até outro mês
   let soma = 0;
   for (let t = ini; t <= fim && t - ini < 1200; t++) {
     const y = Math.floor(t / 12), m = t % 12;
@@ -8216,10 +8221,113 @@ function getInvestidoAcumulado() {
   return getCarteira(currentYear, currentMonth).total;
 }
 
-// Patrimônio total = dinheiro em conta + carteira (reserva + investimentos).
-// Investir não muda o patrimônio: o dinheiro só troca de bolso.
-function getPatrimonio(y, m) {
-  return getSaldoAcumulado(y, m) + getCarteira(y, m).total - aDevolverEm(y, m);   // v87
+// ── v101 · PATRIMÔNIO LÍQUIDO E A PONTE DO MÊS ──────────────────────────
+// patrimônio = contas + investimentos − faturas em aberto − a devolver.
+// A compra no crédito reduz o patrimônio no dia da compra, igual à sobra; pagar
+// a fatura só troca conta por dívida. Com isso a variação do patrimônio no mês
+// é sempre resultado + rendimento + acertos (ponteDoMes). Parcelas que ainda
+// vão cair NÃO entram: seguem à parte, como compromisso.
+// patrimonioDetalhe é a FONTE ÚNICA: nenhuma tela soma o patrimônio por conta própria.
+
+// O valor de mercado anterior vai para o histórico, para os meses passados não mudarem
+function definirMarketClasse(c, novo) {
+  if (c.market && Number.isFinite(c.market.value) && !(novo && isoDay(novo.date) === isoDay(c.market.date)))
+    c.marketAnteriores = (Array.isArray(c.marketAnteriores) ? c.marketAnteriores : []).concat([{ value: c.market.value, date: isoDay(c.market.date) }]).slice(-60);
+  if (novo) c.market = novo; else delete c.market;
+}
+// Campo apagado pela pessoa: volta a valer o aplicado (ou a última conferência)
+function apagarMarketClasse(c) {
+  delete c.market;
+  const a = ancoraClasse(c);
+  const lst = (Array.isArray(c.marketAnteriores) ? c.marketAnteriores : []).filter(x => a && x.date <= a.date);
+  if (lst.length) c.marketAnteriores = lst; else delete c.marketAnteriores;
+}
+// Último valor de mercado que vale para a classe no fim do mês absoluto `fim`
+// (uma conferência mais recente ganha dele).
+function marketClassePara(c, fim) {
+  const ts = iso => { const [y, m] = iso.split('-').map(Number); return y * 12 + m - 1; };
+  const a = ancoraClassePara(c, fim);
+  let esc = null;
+  (Array.isArray(c.marketAnteriores) ? c.marketAnteriores : []).forEach(x => {
+    if (ts(x.date) <= fim && !(a && x.date <= a.date) && (!esc || x.date >= esc.date)) esc = x;
+  });
+  const d = c.market && Number.isFinite(c.market.value) ? isoDay(c.market.date) : null;
+  if (d && ts(d) <= fim && !(a && d < a.date) && (!esc || d >= esc.date)) esc = { value: c.market.value, date: d };
+  return esc;
+}
+// Carteira no fim de (y, m) pelo último valor informado (mercado ou conferência) + fluxos
+function carteiraEm(y, m) {
+  const fim = y * 12 + m, custo = getCarteira(y, m), porClasse = {};
+  let reserva = 0, investimentos = 0, aMercado = false;
+  getInvestClasses().forEach(c => {
+    const mk = marketClassePara(c, fim);
+    if (mk) aMercado = true;
+    const v = mk ? Math.max(0, mk.value + fluxoClasseDepois(c.id, mk.date, fim)) : (custo.porClasse[c.id] || 0);
+    porClasse[c.id] = v;
+    if (c.reserve) reserva += v; else investimentos += v;
+  });
+  return { porClasse, reserva, investimentos, total: reserva + investimentos, aplicado: custo.total, aMercado };
+}
+const diaNoMes = (it, y, m) => { const s = isoDay(it && it.date); return s ? Math.min(new Date(y, m + 1, 0).getDate(), Number(s.slice(8, 10)) || 1) : 1; };
+// Compras no crédito já feitas até o dia e cuja fatura ainda não venceu
+function faturasEmAberto(y, m, ateDia) {
+  const t = y * 12 + m, dia = ateDia != null ? ateDia : new Date(y, m + 1, 0).getDate(), por = {};
+  comprasCreditoComFatura(t - 3, t).forEach(c => {
+    if (c.y * 12 + c.m === t && c.dia > dia) return;   // ainda vai acontecer
+    const dv = Math.min(c.venc, new Date(Math.floor(c.tv / 12), c.tv % 12 + 1, 0).getDate());
+    if (c.tv < t || (c.tv === t && dv <= dia)) return;   // já paga
+    const k = c.metodo + '|' + c.tv;
+    const f = por[k] || (por[k] = { metodo: c.metodo, tv: c.tv, dia: dv, conta: contaDoMetodo(c.metodo), valor: 0 });
+    f.valor += c.it.value;
+  });
+  return Object.values(por).filter(f => Math.abs(f.valor) >= 0.005).sort((a, b) => a.tv - b.tv || a.dia - b.dia);
+}
+function patrimonioDetalhe(y, m) {
+  const atual = ehMesAtual(y, m), dia = atual ? new Date().getDate() : new Date(y, m + 1, 0).getDate();
+  const conta = getContaExibida(y, m), carteira = carteiraEm(y, m), devolver = aDevolverEm(y, m);
+  const faturas = faturasEmAberto(y, m, dia), fatura = faturas.reduce((a, f) => a + f.valor, 0);
+  // aporte com data futura já está na carteira do mês, mas ainda não saiu da conta
+  const agendado = atual ? (getMonthData(y, m).aportes || []).filter(i => diaNoMes(i, y, m) > dia).reduce((a, i) => a + i.value, 0) : 0;
+  return { y, m, dia, conta, carteira, devolver, faturas, fatura, agendado, total: conta + carteira.total - fatura - devolver - agendado };
+}
+// Hoje no mês atual; fim do mês nos outros.
+function getPatrimonio(y, m) { return patrimonioDetalhe(y, m).total; }
+
+// De onde veio a variação do patrimônio no mês. null = não há mês anterior conhecido.
+function ponteDoMes(y, m) {
+  const t = y * 12 + m, h = new Date(), anc = getSaldoAnchor();
+  if (anc._default || t <= anc.ay * 12 + anc.am || t > h.getFullYear() * 12 + h.getMonth()) return null;
+  const ya = Math.floor((t - 1) / 12), ma = (t - 1) % 12;
+  const de = patrimonioDetalhe(ya, ma), ate = patrimonioDetalhe(y, m), d = getMonthData(y, m);
+  const soma = l => (l || []).filter(i => diaNoMes(i, y, m) <= ate.dia).reduce((a, i) => a + i.value, 0);
+  const entradas = soma(d.income), gastos = soma(d.items), linhas = [];
+  const add = (tipo, nome, valor) => { if (Math.abs(valor) >= 0.005) linhas.push({ tipo, nome, valor }); };
+  let rendimento = 0;
+  getInvestClasses().forEach(c => {
+    const dif = (ate.carteira.porClasse[c.id] || 0) - (de.carteira.porClasse[c.id] || 0) - ((d.porClasse || {})[c.id] || 0);
+    if (Math.abs(dif) < 0.005) return;
+    const conf = ancorasDaClasse(c).filter(x => x.a.t === t);
+    const guardado = conf.filter(x => x.r.motivo === 'guardado').reduce((a, x) => a + x.a.value - (Number.isFinite(x.r.antes) ? x.r.antes : 0), 0);
+    const mk = (Array.isArray(c.marketAnteriores) ? c.marketAnteriores : []).concat(c.market ? [c.market] : []).some(x => isoDay(x.date).slice(0, 7) === `${y}-${String(m + 1).padStart(2, '0')}`);
+    add('guardado', c.label, guardado);
+    let resto = dif - guardado;
+    if (mk) {
+      const ac = conf.filter(x => x.r.motivo !== 'guardado' && Number.isFinite(x.r.antes)).reduce((a, x) => a + x.a.value - x.r.antes, 0);
+      add('acerto', c.label, ac); rendimento += resto - ac;
+    } else add('acerto', c.label, resto);
+  });
+  add('rendimento', '', rendimento);
+  getContas().forEach(c => {
+    const caixa = getFluxosConta(y, m, c.id).filter(f => f.dia <= ate.dia).reduce((a, f) => a + f.valor, 0);
+    const dif = getContaExibida(y, m, c.id) - getSaldoAcumulado(ya, ma, undefined, c.id) - caixa;
+    const pr = primeiraAncoraConta(c);
+    // conta que começou a ser acompanhada neste mês (ou depois): o que veio antes já está no saldo informado
+    add(pr.ay * 12 + pr.am >= t ? 'inicio' : 'acerto', c.nome, dif);
+  });
+  add('devolver', '', de.devolver - ate.devolver);
+  const resultado = entradas - gastos, total = ate.total - de.total;
+  add('outros', '', total - resultado - linhas.reduce((a, l) => a + l.valor, 0));   // ex.: resgate maior que o aplicado
+  return { y, m, de, ate, entradas, gastos, resultado, investido: d.investido - ate.agendado, linhas, total, atual: ehMesAtual(y, m) };
 }
 
 // CUSTO DE VIDA MENSAL — base ÚNICA de "quantos meses a reserva cobre".
@@ -9304,7 +9412,7 @@ async function deleteInvestClass(id) {
       });
       const origemOp = safeNum(c.opening, 0), dest = getInvestClass(destino);
       if (origemOp > 0 && dest) dest.opening = safeNum(dest.opening, 0) + origemOp;
-      if (reancorar && dest) { definirAncoraClasse(dest, novaAncoraClasse(destino, somaHoje, somaHoje)); delete dest.market; }
+      if (reancorar && dest) { definirAncoraClasse(dest, novaAncoraClasse(destino, somaHoje, somaHoje)); definirMarketClasse(dest, null); }
     }
     db.investClasses = getInvestClasses().filter(x => x.id !== id);
     saveDB();
@@ -11983,7 +12091,7 @@ function renderFutureCommitment() {
   // v68: patrimônio = conta hoje + carteira a mercado (antes só a carteira:
   // quem tinha pouco investido via um "patrimônio" negativo assustador)
   const agora = new Date();
-  const patrimonio = getContaExibida(agora.getFullYear(), agora.getMonth()) + getCarteiraMercado().mercado - aDevolverEm(agora.getFullYear(), agora.getMonth());
+  const patrimonio = getPatrimonio(agora.getFullYear(), agora.getMonth());
   const liquido = patrimonio - fc.total;
   const lCls = liquido >= 0 ? 'pos' : 'neg';
   const rows = fc.list.map(i => `
@@ -12003,9 +12111,9 @@ function renderFutureCommitment() {
         <div class="ytd-sub">${fc.list.length} compromisso${fc.list.length===1?'':'s'} · soma das parcelas restantes</div>
       </div>
       <div class="ytd-card">
-        <div class="ytd-label">Patrimônio líquido projetado</div>
+        <div class="ytd-label">Patrimônio depois das parcelas</div>
         <div class="ytd-value ${lCls}">${fmt(liquido)}</div>
-        <div class="ytd-sub">Conta + carteira (${fmt(patrimonio)}) − parcelas em aberto</div>
+        <div class="ytd-sub">Patrimônio líquido (${fmt(patrimonio)}) − parcelas em aberto</div>
       </div>
     </div>
     <div class="table-wrap">
@@ -12164,10 +12272,10 @@ function openMercadoModal() {
       const hoje = todayISO();
       const conferir = [];
       classes.forEach(c => {
-        if (novos[c.id] == null) { delete c.market; return; }
+        if (novos[c.id] == null) { apagarMarketClasse(c); return; }
         const aplicado = cm.porClasse[c.id].aplicado;
         if (aplicado > 0 && (novos[c.id] < aplicado * 0.5 || novos[c.id] > aplicado * 2)) conferir.push(c.label);
-        c.market = { value: novos[c.id], date: hoje };
+        definirMarketClasse(c, { value: novos[c.id], date: hoje });
       });
       delete db.portfolio;
       saveDB();
@@ -12565,20 +12673,39 @@ function renderHomeExtras() {
 // ── "Onde está seu dinheiro": conta × reserva de emergência × investimentos ──
 // Investir não é perder dinheiro — ele só muda de bolso. Este painel mostra os
 // três bolsos lado a lado e o total (patrimônio), que investir não altera.
+const venceFatura = f => `${String(f.dia).padStart(2, '0')}/${String(f.tv % 12 + 1).padStart(2, '0')}`;
+// v101 · a ponte do mês em linhas: patrimônio no começo → o que mudou → patrimônio agora
+function ponteHTML(y, m) {
+  const p = ponteDoMes(y, m);
+  if (!p) return '';
+  const sinal = v => (v >= 0 ? '+' : '−') + fmt(Math.abs(v)), cls = v => v >= 0 ? 'pos' : 'neg';
+  const NOME = {
+    rendimento: () => ['Rendimento dos investimentos', 'pelo valor de mercado que você informou'],
+    acerto: n => [`Acerto em ${escapeHtml(n)}`, 'diferença entre o app e o saldo conferido'],
+    guardado: n => [`Já estava guardado em ${escapeHtml(n)}`, 'passou a ser contado neste mês'],
+    inicio: n => [`Já contado no saldo de ${escapeHtml(n)}`, 'lançamentos de antes do saldo que você informou'],
+    devolver: () => ['Dinheiro a devolver', 'entrou ou saiu do que talvez você devolva'],
+    outros: () => ['Outras diferenças', 'resgate maior do que o app tinha como aplicado']
+  };
+  const lin = (nome, sub, v) => `<div class="pt-l"><div>${nome}${sub ? `<small>${sub}</small>` : ''}</div><b class="${cls(v)}">${sinal(v)}</b></div>`;
+  const i = p.investido, r = p.resultado;
+  let nota = '';
+  if (i > 0.004) nota = r >= i - 0.004
+    ? `Do resultado, ${fmt(i)} foram para investimentos${r - i > 0.004 ? ` e ${fmt(r - i)} ficaram fora deles` : ''}.`
+    : `Você guardou ${fmt(i)}, mais do que o resultado do mês: a diferença saiu do que já tinha na conta.`;
+  else if (i < -0.004) nota = `Você resgatou ${fmt(-i)} dos investimentos. Isso não muda o patrimônio.`;
+  return `<div class="pt">
+    <div class="pt-l pt-t"><div>Patrimônio no fim de ${monthsFull[p.de.m].toLowerCase()}</div><b>${fmt(p.de.total)}</b></div>
+    ${lin(`Resultado do mês${p.atual ? ' até hoje' : ''}`, `<span class="pt-u">entrou ${fmt(p.entradas)}</span> · <span class="pt-u">gastou ${fmt(p.gastos)}</span>`, r)}
+    ${p.linhas.map(l => { const [n, s] = NOME[l.tipo](l.nome); return lin(n, s, l.valor); }).join('')}
+    <div class="pt-l pt-t pt-f"><div>Patrimônio ${p.atual ? 'hoje' : `no fim de ${monthsFull[m].toLowerCase()}`}</div><b>${fmt(p.ate.total)}</b></div>
+    ${nota ? `<p class="pt-n">${nota}</p>` : ''}</div>`;
+}
 function renderMoneyPanel(cur) {
   const mes = monthsFull[currentMonth].toLowerCase();
-  const conta = getContaExibida(currentYear, currentMonth);
-  const custo = getCarteira(currentYear, currentMonth);
-  // v68: do mês atual em diante, a carteira vale o preço de mercado informado
-  const agoraT = new Date().getFullYear() * 12 + new Date().getMonth();
-  const cm = currentYear * 12 + currentMonth >= agoraT ? getCarteiraMercado() : null;
-  const aMercado = !!(cm && cm.temMercado && !cm.legado);
-  const cart = aMercado
-    ? { porClasse: Object.fromEntries(Object.entries(cm.porClasse).map(([id, p]) => [id, p.mercado])), reserva: cm.reserva, investimentos: cm.investimentos, total: cm.mercado }
-    : custo;
-  const devolver = aDevolverEm(currentYear, currentMonth);   // v87
-  const patr = conta + cart.total - devolver;
-  const rendCarteira = aMercado ? cm.mercado - cm.aplicado : 0;
+  const det = patrimonioDetalhe(currentYear, currentMonth);   // v101: fonte única
+  const { conta, carteira: cart, devolver, total: patr } = det, aMercado = cart.aMercado;
+  const rendCarteira = aMercado ? cart.total - cart.aplicado : 0;
   const atual = ehMesAtual(currentYear, currentMonth);
   const hojeDia = new Date().getDate();
   const faturaAVencer = atual ? faturasPagasEm(currentYear, currentMonth).filter(f => f.dia > hojeDia) : [];
@@ -12637,7 +12764,7 @@ function renderMoneyPanel(cur) {
       <div class="money-head">
         <div>
           <h2>Onde está seu dinheiro</h2>
-          <div class="money-kicker">Patrimônio total${aMercado ? ` · a mercado${Math.abs(rendCarteira) >= 0.005 ? ` (${rendCarteira >= 0 ? '+' : '−'}${fmt(Math.abs(rendCarteira))} de rendimento)` : ''}` : ''}</div>
+          <div class="money-kicker">Patrimônio líquido${aMercado ? ` · a mercado${Math.abs(rendCarteira) >= 0.005 ? ` (${rendCarteira >= 0 ? '+' : '−'}${fmt(Math.abs(rendCarteira))} de rendimento)` : ''}` : ''}</div>
         </div>
         <div class="money-total">${fmt(patr)}</div>
       </div>
@@ -12651,11 +12778,13 @@ function renderMoneyPanel(cur) {
           cart.reserva > 0 && gastoMedio > 0
             ? `<div class="money-prog"><span style="width:${reservaProg * 100}%;background:${corReserva}"></span></div>` : '') : ''}
       ${linha('var(--accent)', 'Investimentos', cart.investimentos, investSub)}
+      ${det.faturas.map(f => linha('var(--neg)', `Fatura ${escapeHtml(methodLabel(f.metodo))}`, -f.valor, `Compras já feitas · vence ${venceFatura(f)}`)).join('')}
+      ${Math.abs(det.agendado) >= 0.005 ? linha('var(--text-muted)', 'Aporte com data futura', -det.agendado, 'Já aparece no investimento, mas ainda não saiu da conta') : ''}
       ${devolver > 0 ? linha('var(--text-muted)', 'Talvez tenha que devolver', -devolver,
           `${typeof ondeDevolver === 'function' ? ondeDevolver(currentYear, currentMonth) : 'Está na conta'}, mas não entra no patrimônio · <button type="button" class="link-btn" onclick="abrirConferirSaldos()">resolver</button>`) : ''}
       ${rodape ? `<p class="money-foot">${rodape}</p>` : ''}
       <button type="button" class="link-btn money-link" onclick="navTo('investimentos')">Ver investimentos ›</button>
-    </section>`;
+    </section>${(p => p ? `<section class="panel pt-panel" aria-label="O que mudou no patrimônio"><h2>O que mudou em ${mes}</h2>${p}</section>` : '')(ponteHTML(currentYear, currentMonth))}`;
 }
 
 function renderRecentActivity() {
@@ -15266,16 +15395,13 @@ function ansConta(t, n) {
     + (Math.abs(fim - hoje) >= 0.005 ? `No fim de ${mes}, a previsão é ${fmt(fim)}${fatura > 0 ? `, depois de pagar ${fmt(fatura)} de fatura` : ''}.` : '');
 }
 function ansPatrimonio() {
-  const { Y, M, D } = assistHoje();
-  const conta = getSaldoAcumulado(Y, M, D);
-  const cm = getCarteiraMercado();
-  const dev = aDevolverEm(Y, M);   // v87
-  const total = conta + cm.mercado - dev;
-  return `Seu patrimônio é <span class="num">${fmt(total)}</span>:<br>${assistLista([
+  const { Y, M } = assistHoje();
+  const { conta, carteira: cm, devolver: dev, fatura, total } = patrimonioDetalhe(Y, M);   // v101
+  return `Seu patrimônio líquido é <span class="num">${fmt(total)}</span>:<br>${assistLista([
     `Em conta: ${fmt(conta)}`,
     `Reserva de emergência: ${fmt(cm.reserva)}`,
     `Investimentos: ${fmt(cm.investimentos)}`
-  ].concat(dev > 0 ? [`Talvez tenha que devolver: −${fmt(dev)} (está na conta)`] : []))}${cm.temMercado && !cm.legado ? `<br>A carteira está a preço de mercado: ${cm.mercado - cm.aplicado >= 0 ? '+' : '−'}${fmt(Math.abs(cm.mercado - cm.aplicado))} sobre o aplicado.` : ''}`;
+  ].concat(fatura > 0.004 ? [`Faturas em aberto: −${fmt(fatura)}`] : [], dev > 0 ? [`Talvez tenha que devolver: −${fmt(dev)}`] : []))}${cm.aMercado ? `<br>A carteira está a preço de mercado: ${cm.total - cm.aplicado >= 0 ? '+' : '−'}${fmt(Math.abs(cm.total - cm.aplicado))} sobre o aplicado.` : ''}`;
 }
 function ansFatura(t, n) {
   const { Y, M, D, mes } = assistHoje();
@@ -16321,7 +16447,7 @@ function salvarConferencia() {
     const v = readMoney('cfI_' + c.id);
     if (!Number.isFinite(v) || v < 0) { toast(`Valor inválido em ${c.label}`, 'error'); return false; }
     const atual = (cm.porClasse[c.id] || { mercado: 0 }).mercado;
-    if (Math.abs(v - atual) >= 0.005) { definirAncoraClasse(c, novaAncoraClasse(c.id, v, atual)); delete c.market; mudou++; }
+    if (Math.abs(v - atual) >= 0.005) { definirAncoraClasse(c, novaAncoraClasse(c.id, v, atual)); definirMarketClasse(c, null); mudou++; }
   }
   const dv = readMoney('cfDevValor');
   if (Number.isFinite(dv) && dv > 0) {
@@ -16449,10 +16575,8 @@ window.conferirNovoLugar = conferirNovoLugar;
 
   // Patrimônio de HOJE com a mesma regra do "Onde está seu dinheiro" da Início
   function patrimonioHoje() {
-    const h = new Date(), Y = h.getFullYear(), M = h.getMonth();
-    const cm = getCarteiraMercado();
-    const cart = cm.temMercado && !cm.legado ? cm.mercado : getCarteira(Y, M).total;
-    return getContaExibida(Y, M) + cart - aDevolverEm(Y, M);
+    const h = new Date();
+    return getPatrimonio(h.getFullYear(), h.getMonth());   // v101: fonte única
   }
   function primeiroMesConhecido() { const a = getSaldoAnchor(); return a._default ? null : a.ay * 12 + a.am; }
 
@@ -16547,11 +16671,12 @@ window.conferirNovoLugar = conferirNovoLugar;
         else if (t === tHoje) partes.push(`Em conta hoje: <strong>${fmt(getContaExibida(y, i))}</strong> · no fim do mês: ${fmt(getSaldoAcumulado(y, i))}`);
         else partes.push(`Em conta no fim do mês${proj ? ' (previsto)' : ''}: <strong>${fmt(getSaldoAcumulado(y, i))}</strong>`);
         if (conhecido && !proj) partes.push(t === tHoje ? `Patrimônio hoje: <strong>${fmt(patrimonioHoje())}</strong>` : `Patrimônio no fim do mês: <strong>${fmt(getPatrimonio(y, i))}</strong>`);
-        ac.filter(a => a.t === t).forEach(a => partes.push(a.motivo === 'guardado'
+        const ponte = proj ? '' : ponteHTML(y, i);   // v101: os acertos já aparecem nela
+        if (!ponte) ac.filter(a => a.t === t).forEach(a => partes.push(a.motivo === 'guardado'
           ? `Já estava guardado em ${escapeHtml(a.nome)} (${ddmm(a.data)}): <span class="pos">${sinal(a.ajuste)}</span>`
           : `Acerto da conferência de ${ddmm(a.data)} em ${escapeHtml(a.nome)}: <span class="${a.ajuste < 0 ? 'neg' : 'pos'}">${sinal(a.ajuste)}</span>`));
         if (proj) partes.push('Projeção: só fixos, parcelas e rendas que se repetem.');
-        det = `<div class="an-mes-det">${partes.join('<br>')}${proj ? '' : `<br><button type="button" class="link-btn" onclick="event.stopPropagation(); anualIrMes(${i})">Ver os lançamentos de ${monthsFull[i].toLowerCase()} ›</button>`}</div>`;
+        det = `<div class="an-mes-det">${partes.join('<br>')}${ponte}${proj ? '' : `<br><button type="button" class="link-btn" onclick="event.stopPropagation(); anualIrMes(${i})">Ver os lançamentos de ${monthsFull[i].toLowerCase()} ›</button>`}</div>`;
       }
       return `<div class="an-mes ${proj ? 'proj' : ''}" role="button" tabindex="0" onclick="anualAbrirMes(${i})" onkeydown="if(event.key==='Enter') anualAbrirMes(${i})">
         <div class="an-mes-top"><span class="an-mes-nome">${monthsFull[i]}${tag}</span><span class="an-mes-sobra ${d.sobra >= 0 ? 'pos' : 'neg'}">${sinal(d.sobra)}</span></div>
@@ -16636,7 +16761,7 @@ window.conferirNovoLugar = conferirNovoLugar;
     return `<h2>Seu patrimônio</h2>
       <p class="an-patr-topo">${pts.length > 1 ? `De <strong>${fmt(a.v)}</strong> (${rot(a)}) para <strong>${fmt(b.v)}</strong> (${rot(b)}): <span class="${dif >= 0 ? 'pos' : 'neg'}">${sinal(dif)}</span>` : `${rot(b)[0].toUpperCase() + rot(b).slice(1)}: <strong>${fmt(b.v)}</strong>`}</p>
       <div class="an-graf" style="height:180px"><canvas id="anChartP" aria-label="Patrimônio no fim de cada mês"></canvas></div>
-      <p class="an-dica" style="margin-top:8px">Contas + investimentos (valor aplicado; hoje, a mercado quando você informou) − o que talvez tenha que devolver. Meses passados no fim do mês; o mês atual, hoje.</p>
+      <p class="an-dica" style="margin-top:8px">Contas + investimentos (pelo último valor que você informou) − faturas em aberto − o que talvez tenha que devolver. Meses passados no fim do mês; o mês atual, hoje.</p>
       ${lista}`;
   }
 
@@ -17145,7 +17270,7 @@ window.desfazerRealizada = desfazerRealizada;
   function htmlParcelas(cm) {
     const fc = computeFutureCommitment();
     if (!(fc.total > 0)) return '';
-    const h = new Date(), patr = getContaExibida(h.getFullYear(), h.getMonth()) + cm.mercado - aDevolverEm(h.getFullYear(), h.getMonth());
+    const h = new Date(), patr = getPatrimonio(h.getFullYear(), h.getMonth());
     return `<section class="panel"><h2>Parcelas em aberto</h2>
       <p class="iv-dica">${fc.list.length} parcelamento${fc.list.length === 1 ? '' : 's'} · <strong>${fmt(fc.total)}</strong> a pagar. Depois de pagar tudo, seu patrimônio seria <strong class="${patr - fc.total >= 0 ? '' : 'neg'}">${fmt(patr - fc.total)}</strong>.</p>
       ${fc.list.map(i => `<div class="iv-parc"><span>${escapeHtml(i.desc)}<small>${i.remaining}× de ${fmt(i.value)} · até ${escapeHtml(i.endLabel)}</small></span><strong>${fmt(i.remValue)}</strong></div>`).join('')}</section>`;
@@ -18296,10 +18421,8 @@ button.ios-mini { cursor: pointer; }
   function homeHTML() {
     const Y = currentYear, M = currentMonth, mes = monthsFull[M].toLowerCase(), cur = getMonthData(Y, M);
     const agoraT = new Date().getFullYear() * 12 + new Date().getMonth();
-    const cm = Y * 12 + M >= agoraT ? getCarteiraMercado() : null, aMerc = !!(cm && cm.temMercado && !cm.legado), custo = getCarteira(Y, M);
-    const vCl = id => aMerc ? ((cm.porClasse[id] || {}).mercado || 0) : (custo.porClasse[id] || 0);
-    const cartTotal = aMerc ? cm.mercado : custo.total;
-    const conta = getContaExibida(Y, M), dev = aDevolverEm(Y, M), patr = conta + cartTotal - dev;
+    const det = patrimonioDetalhe(Y, M), aMerc = det.carteira.aMercado, dev = det.devolver, patr = det.total;   // v101: fonte única
+    const vCl = id => det.carteira.porClasse[id] || 0;
     const contas = getContas().map(c => ({ c, v: getContaExibida(Y, M, c.id) }));
     const classes = getInvestClasses().map(c => ({ c, v: vCl(c.id) })).filter(x => x.v > 0.004 || x.c.reserve).sort((a, b) => b.v - a.v);
     const partes = contas.map(x => ({ v: x.v, cor: x.c.cor })).concat(classes.map(x => ({ v: x.v, cor: x.c.color })));
@@ -18312,9 +18435,9 @@ button.ios-mini { cursor: pointer; }
       <div class="ios-livre-v${livreV.classList.contains('neg') ? ' neg' : ''}">${livreV.innerHTML}</div></div>` : '';
     const topo = `<div class="ios-titulo">Olá${nome() ? ', ' + esc(nome()) : ''}</div>
       <div class="ios-card ios-hero" role="button" tabindex="0" onclick="navTo('investimentos')">
-        <div class="ios-l">Patrimônio total</div><div class="ios-v">${fmt(patr)}</div>
+        <div class="ios-l">Patrimônio líquido</div><div class="ios-v">${fmt(patr)}</div>
         ${barra ? `<div class="ios-barra">${barra}</div>` : ''}
-        <div class="ios-s">${dev > 0 ? `Sem os ${fmt(dev)} que talvez você devolva · ` : ''}${Y * 12 + M === agoraT ? 'hoje' : `fim de ${mes}`}${aMerc ? ' · investimentos a mercado' : ''}</div>
+        <div class="ios-s">${det.fatura > 0.004 ? `Já sem ${fmt(det.fatura)} de fatura em aberto · ` : ''}${dev > 0 ? `Sem os ${fmt(dev)} que talvez você devolva · ` : ''}${Y * 12 + M === agoraT ? 'hoje' : `fim de ${mes}`}${aMerc ? ' · investimentos a mercado' : ''}</div>
       </div>${livre ? `<div class="ios-card" style="margin-top:12px;padding:14px 18px">${livre}</div>` : ''}${avisos()}`;
 
     // Contas: cada conta e cada caixinha/investimento
@@ -18326,12 +18449,16 @@ button.ios-mini { cursor: pointer; }
     }).join('');
     const linhasCl = classes.map(({ c, v }) => {
       const cob = c.reserve ? coberturaReserva(v, Y, M) : null;
-      const sub = c.reserve ? (cob.meses ? `reserva · cobre ${cob.meses.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} meses` : 'reserva de emergência') : (aMerc && cm.porClasse[c.id] && cm.porClasse[c.id].informado ? 'a mercado' : 'investimento');
+      const sub = c.reserve ? (cob.meses ? `reserva · cobre ${cob.meses.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} meses` : 'reserva de emergência') : (marketClassePara(c, Y * 12 + M) ? 'a mercado' : 'investimento');
       return linha(av(c.label, c.color), esc(c.label), sub, fmt(v), null, "navTo('investimentos')");
     }).join('');
     const linhaDev = dev > 0 ? linha(av('↩', '#8E8E93'), 'Talvez tenha que devolver', typeof ondeDevolver === 'function' ? ondeDevolver(Y, M) : '', '−' + fmt(dev), null, 'abrirConferirSaldos()') : '';
     const graf = linha(`<span class="ios-av" style="--c:var(--text-muted)"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round"><path d="M5 20V12"/><path d="M12 20V5"/><path d="M19 20v-9"/></svg></span>`, 'Ver gráficos', 'Por conta e evolução do patrimônio', null, null, "iosGraficos()");
-    let resto = `<div class="ios-sec">Contas</div><div class="ios-lista">${linhasConta}${linhasCl}${linhaDev}${graf}</div>`;
+    const linhasFat = det.faturas.map(f => linha(av(methodLabel(f.metodo), '#8E8E93'), `Fatura ${esc(methodLabel(f.metodo))}`, `vence ${venceFatura(f)}`, '−' + fmt(f.valor), null, "navTo('gastos')")).join('')
+      + (Math.abs(det.agendado) >= 0.005 ? linha(av('→', '#8E8E93'), 'Aporte com data futura', 'ainda não saiu da conta', '−' + fmt(det.agendado), null, "navTo('gastos')") : '');
+    let resto = `<div class="ios-sec">Contas</div><div class="ios-lista">${linhasConta}${linhasCl}${linhasFat}${linhaDev}${graf}</div>`;
+    const ponte = ponteHTML(Y, M);
+    if (ponte) resto += `<div class="ios-sec">O que mudou em ${mes}</div><div class="ios-card">${ponte}</div>`;
 
     // Gastos do mês em rosca
     const porCat = Object.entries(groupByCat(cur.items)).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
@@ -19258,13 +19385,12 @@ button.ios-mini { cursor: pointer; }
 
   function hoje() {   // patrimônio de hoje: mesma regra da Início
     const h = new Date(), Y = h.getFullYear(), M = h.getMonth();
-    const cm = getCarteiraMercado(), aMerc = !!(cm && cm.temMercado && !cm.legado), custo = getCarteira(Y, M);
-    const vCl = id => aMerc ? ((cm.porClasse[id] || {}).mercado || 0) : (custo.porClasse[id] || 0);
+    const det = patrimonioDetalhe(Y, M);   // v101: fonte única
+    const vCl = id => det.carteira.porClasse[id] || 0;
     const contas = getContas().map(c => ({ nome: c.nome, cor: c.cor, v: getContaExibida(Y, M, c.id), tipo: 'conta' }));
     const classes = getInvestClasses().map(c => ({ nome: c.label, cor: c.color, v: vCl(c.id), tipo: c.reserve ? 'reserva' : 'investimento' })).filter(x => x.v > 0.004);
-    const dev = aDevolverEm(Y, M);
-    const total = getContaExibida(Y, M) + (aMerc ? cm.mercado : custo.total) - dev;
-    return { partes: contas.concat(classes), total, dev, tH: Y * 12 + M };
+    const a = getSaldoAnchor();
+    return { partes: contas.concat(classes), total: det.total, dev: det.devolver, fatura: det.fatura, tIni: a._default ? Infinity : a.ay * 12 + a.am, tH: Y * 12 + M };
   }
   function html() {
     const H = hoje(), pos = H.partes.filter(x => x.v > 0), base = pos.reduce((a, x) => a + x.v, 0) || 1;
@@ -19277,7 +19403,8 @@ button.ios-mini { cursor: pointer; }
     const linhas = H.partes.slice().sort((a, b) => b.v - a.v).map(x => `<div class="ios-row">${av(x.nome, x.cor)}<div class="ios-row-t"><div class="ios-row-n">${esc(x.nome)}</div><div class="ios-row-s">${x.tipo}${x.v > 0 ? ` · ${(x.v / base * 100).toLocaleString('pt-BR', { maximumFractionDigits: 1 })}%` : ''}</div></div><div class="ios-row-v${x.v < 0 ? ' neg' : ''}">${fmt(x.v)}</div></div>`).join('');
     // evolução do patrimônio
     const pts = [];
-    for (let t = H.tH - meses + 1; t <= H.tH; t++) pts.push({ t, v: t === H.tH ? H.total : getPatrimonio(Math.floor(t / 12), t % 12) });
+    // v101: antes do primeiro saldo informado o patrimônio não é conhecido
+    for (let t = Math.min(H.tH, Math.max(H.tIni, H.tH - meses + 1)); t <= H.tH; t++) pts.push({ t, v: t === H.tH ? H.total : getPatrimonio(Math.floor(t / 12), t % 12) });
     const mx = Math.max(...pts.map(p => Math.abs(p.v)), 1), dif = pts[pts.length - 1].v - pts[0].v;
     const barras = pts.map((p, i) => `<div class="gr-col${i === pts.length - 1 ? ' atual' : ''}"><b>${esc(mil(p.v))}</b><i style="height:${Math.max(3, Math.abs(p.v) / mx * 100).toFixed(1)}%"></i><small>${i === pts.length - 1 ? 'hoje' : curto(p.t)}</small></div>`).join('');
     // entradas × gastos
@@ -19291,13 +19418,13 @@ button.ios-mini { cursor: pointer; }
       <div class="gr-titulo">Gráficos</div>
       <div class="ios-sec">Por conta</div>
       <div class="ios-card"><div class="ios-rosca">${rosca}<div class="ios-leg">${pos.slice().sort((a, b) => b.v - a.v).slice(0, 6).map(x => `<div class="ios-leg-i"><i style="background:${cor(x.cor)}"></i><span>${esc(x.nome)}</span><b>${(x.v / base * 100).toLocaleString('pt-BR', { maximumFractionDigits: 1 })}%</b></div>`).join('')}</div></div>
-        ${H.dev > 0 ? `<p class="ios-nota" style="margin:10px 0 0">O total já desconta ${fmt(H.dev)} que talvez você tenha que devolver.</p>` : ''}</div>
+        ${H.fatura > 0.004 ? `<p class="ios-nota" style="margin:10px 0 0">O total já desconta ${fmt(H.fatura)} de fatura em aberto.</p>` : ''}${H.dev > 0 ? `<p class="ios-nota" style="margin:10px 0 0">O total já desconta ${fmt(H.dev)} que talvez você tenha que devolver.</p>` : ''}</div>
       <div class="ios-lista" style="margin-top:12px">${linhas}</div>
       <div class="ios-sec">Patrimônio</div>${seg}
       <div class="ios-card"><div class="ios-graf-l">No fim de cada mês</div><div class="ios-graf-v">${fmt(H.total)}</div>
-        <div class="ios-graf-d ${dif >= 0 ? 'pos' : 'neg'}">${dif >= 0 ? '+' : '−'}${fmt(Math.abs(dif))} em ${meses === 12 ? '1 ano' : '6 meses'}</div>
+        <div class="ios-graf-d ${dif >= 0 ? 'pos' : 'neg'}">${dif >= 0 ? '+' : '−'}${fmt(Math.abs(dif))} ${pts.length < meses ? `desde ${monthsFull[pts[0].t % 12].toLowerCase()}` : `em ${meses === 12 ? '1 ano' : '6 meses'}`}</div>
         <div class="gr-barras">${barras}</div>
-        <p class="ios-nota" style="margin:10px 0 0">Meses passados: conta + investimentos no fim do mês. Hoje: a mesma conta da Início.</p></div>
+        <p class="ios-nota" style="margin:10px 0 0">Contas + investimentos − faturas em aberto no fim de cada mês. Hoje: a mesma conta da Início.</p></div>
       <div class="ios-sec">Entradas e gastos</div>
       <div class="ios-card"><div class="gr-barras" style="height:140px;margin-top:4px">${pares}</div>
         <div class="gr-leg"><span><i style="background:var(--pos)"></i>Entradas ${fmt(somaE)}</span><span><i style="background:var(--neg)"></i>Gastos ${fmt(somaG)}</span></div></div>
@@ -19634,5 +19761,18 @@ window.faturaRotulo = function (it, y, m, on, curto) {
   } catch (e) { return ''; }
 };
 </script>
+<style id="v101-ponte">
+/* v101 · ponte do mês: o que mudou no patrimônio */
+.pt-l { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 9px 0; font-size: .92rem; line-height: 1.35; }
+.pt-l + .pt-l { border-top: 1px solid var(--border-soft); }
+.pt-l > div { min-width: 0; overflow-wrap: anywhere; }
+.pt-l small { display: block; color: var(--text-muted); font-size: .78rem; margin-top: 2px; }
+.pt-u { white-space: nowrap; }
+.pt-l b { white-space: nowrap; font-variant-numeric: tabular-nums; font-weight: 600; }
+.pt-t { color: var(--text-muted); } .pt-t b { color: var(--text); }
+.pt-f { color: var(--text); font-weight: 600; } .pt-f b { font-weight: 700; }
+.pt-n { margin: 8px 0 0; color: var(--text-muted); font-size: .82rem; line-height: 1.45; }
+.pt-panel { margin-top: 16px; }
+</style>
 </body>
 </html>
