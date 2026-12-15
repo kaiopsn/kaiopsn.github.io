@@ -2770,11 +2770,10 @@
 
     <div class="panel">
       <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; gap: 12px; flex-wrap: wrap;">
-        <h2 style="margin: 0;">Suas classes de investimento</h2>
-        <button class="btn primary" onclick="openInvestClassModal()">+ Nova classe</button>
+        <h2 style="margin: 0;">Onde está o seu dinheiro</h2>
       </div>
       <p class="muted" style="font-size: 0.86rem; margin: 0 0 14px;">
-        Deixe só onde você realmente aplica — CDB, Tesouro, ações, cripto… Marque a classe que funciona como reserva de emergência.
+        Em Editar, diga em que lugar está cada parte e corrija os valores quando mudarem.
       </p>
       <div id="investClassesList"></div>
     </div>
@@ -6205,7 +6204,7 @@ if (document.readyState === 'loading') {
 
 <script>
 // ── [17] Versão visível ─────────────────────────────────────────────────
-const APP_VERSION = 'v107';
+const APP_VERSION = 'v108';
 // v107: a IA opcional da v106 saiu do app; apaga a chave e o uso que ela guardava neste aparelho
 try { Object.keys(localStorage).filter(k => k.startsWith('financeapp_ia_v1_')).forEach(k => localStorage.removeItem(k)); } catch (e) { /* sem acesso */ }
 // Data fixa do release (antes era new Date() — mostrava sempre "hoje",
@@ -6925,6 +6924,7 @@ function sanitizeData(data) {
           .map(a => ({ value: a.value, date: a.date, ...(Number.isFinite(a.antes) ? { antes: a.antes } : {}), ...(Number.isFinite(a.usd) && Number.isFinite(a.cot) && a.cot > 0 ? { usd: a.usd, cot: a.cot } : {}), ...(a.tab ? { ts: safeNum(a.ts, 0), tab: { ap: safeNum(a.tab.ap, 0), rs: safeNum(a.tab.rs, 0) } } : {}) })).slice(-60);
         if (lst.length) c.marketAnteriores = lst; else delete c.marketAnteriores;
       }
+      if (c.oculto != null && c.oculto !== 1) delete c.oculto;   // v108: lugar removido
       if (c.moeda != null && c.moeda !== 'USD') delete c.moeda;   // v104: investimento em dólar
       ['grupo', 'onde'].forEach(k => { if (c[k] != null) { const v = String(c[k]).trim().slice(0, k === 'grupo' ? 40 : 60); if (v) c[k] = v; else delete c[k]; } });   // v105
       if (c.target != null) { const t = safeNum(c.target, NaN); if (t > 0 && t <= 100) c.target = t; else delete c.target; }
@@ -8229,8 +8229,8 @@ function sugerirAporte(valor) {
   const alvo = getInvestClasses().filter(c => safeNum(c.target, 0) > 0);
   const soma = alvo.reduce((a, c) => a + safeNum(c.target, 0), 0);
   if (!soma || !(valor > 0)) return [];
-  const base = alvo.reduce((a, c) => a + cm.porClasse[c.id].mercado, 0) + valor;
-  const falta = alvo.map(c => Math.max(0, safeNum(c.target, 0) / soma * base - cm.porClasse[c.id].mercado));
+  const base = alvo.reduce((a, c) => a + mercadoDoAlvo(c, cm), 0) + valor;
+  const falta = alvo.map(c => Math.max(0, safeNum(c.target, 0) / soma * base - mercadoDoAlvo(c, cm)));
   const totalFalta = falta.reduce((a, b) => a + b, 0);
   const partes = alvo.map((c, i) => totalFalta >= valor
     ? valor * falta[i] / totalFalta
@@ -8389,66 +8389,8 @@ function buscarCambioAgora() {
   atualizarCambio(true).then(ok => { modal.close(); if (ok) { renderAll(); toast('Cotação do dólar atualizada', 'success'); } else toast('Não deu para buscar agora (sem internet?). Você pode informar à mão.', 'warn', 4500); });
 }
 window.openCambioModal = openCambioModal;
-// v104 · corrigir o valor de UM investimento: vale a partir de hoje
-function corrigirValorClasse(id) {
-  const c = getInvestClass(id);
-  if (!c) return;
-  const at = classeHoje(c), us = at.usd != null, atual = us ? at.usd : at.valor;
-  modal.show(`Corrigir ${c.label}`, `
-    <p class="muted" style="margin:0 0 12px;font-size:.88rem">Quanto ${escapeHtml(c.label)} vale hoje, como aparece no banco ou na corretora. A partir de hoje o app parte desse valor e soma o que você guardar ou tirar depois. Os meses anteriores não mudam.</p>
-    <div class="input-group"><label for="cvcValor">Vale hoje (${us ? 'US$' : 'R$'})</label><input id="cvcValor" type="text" inputmode="decimal" value="${escapeHtml(fmtInput(atual))}">
-      <small class="muted" id="cvcInfo" style="display:block;margin-top:4px;font-size:.78rem">No app: ${us ? `${fmtUSD(atual)} ≈ ${fmt(at.valor)}` : fmt(atual)}</small></div>
-    ${atual > 0.004 ? `<div class="input-group"><label for="cvcTipo">A diferença é</label><select id="cvcTipo"><option value="rendimento">rendimento (ou perda)</option><option value="acerto">algo que faltava registrar</option></select></div>` : ''}`, {
-    confirmLabel: 'Corrigir',
-    onConfirm: () => {
-      const v = readMoney('cvcValor');
-      if (!Number.isFinite(v) || v < 0) { toast('Valor inválido, ex.: 1.234,56', 'error'); return false; }
-      if (Math.abs(v - atual) < 0.005) { toast('O valor já era esse', 'info'); return; }
-      informarValorClasse(c, v, atual > 0.004 ? document.getElementById('cvcTipo').value : 'guardado');
-      saveDB();
-      renderAll();
-      toast(`${c.label} corrigido`, 'success');
-    }
-  });
-  const inp = document.getElementById('cvcValor'), tp = document.getElementById('cvcTipo'), info = document.getElementById('cvcInfo');
-  let escolheu = false;
-  if (tp) tp.addEventListener('change', () => { escolheu = true; });
-  inp.addEventListener('input', () => {
-    const v = parseMoneyBR(inp.value), d = Number.isFinite(v) ? v - atual : 0;
-    if (tp && !escolheu) tp.value = Math.abs(d) <= atual * 0.15 ? 'rendimento' : 'acerto';
-    info.textContent = `No app: ${us ? `${fmtUSD(atual)} ≈ ${fmt(at.valor)}` : fmt(atual)}${Math.abs(d) >= 0.005 ? ` · diferença ${d > 0 ? '+' : '−'}${us ? fmtUSD(Math.abs(d)) : fmt(Math.abs(d))}` : ''}${us && Number.isFinite(v) ? ` · ≈ ${fmt(v * at.cot)}` : ''}`;
-  });
-}
-window.corrigirValorClasse = corrigirValorClasse;
-// v105 · mover dinheiro de um investimento para outro (resgate + aporte no mesmo dia, na
-// mesma conta): não é gasto nem guardado, a conta não muda e o patrimônio também não.
-function moverEntreClasses(id) {
-  const de = getInvestClass(id), outras = getInvestClasses().filter(c => c.id !== id);
-  if (!de) return;
-  if (!outras.length) return toast('Crie outro investimento para mover o dinheiro', 'info');
-  const tem = classeHoje(de).valor;
-  if (!(tem > 0.004)) return toast(`${de.label} está sem saldo`, 'info');
-  modal.show(`Mover de ${de.label}`, `
-    <p class="muted" style="margin:0 0 12px;font-size:.88rem">Para dividir o dinheiro entre investimentos ou trocar de aplicação. Não conta como gasto nem como guardado, e o patrimônio não muda.</p>
-    <div class="input-group"><label for="mvPara">Para</label><select id="mvPara">${outras.map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(rotuloClasse(c))}</option>`).join('')}</select></div>
-    <div class="input-group"><label for="mvValor">Quanto (tem ${fmt(tem)})</label><input id="mvValor" type="text" inputmode="decimal" value="${escapeHtml(fmtInput(tem))}"></div>`, {
-    confirmLabel: 'Mover',
-    onConfirm: () => {
-      const v = readMoney('mvValor'), para = getInvestClass(document.getElementById('mvPara').value);
-      if (!para || !(v > 0)) { toast('Valor inválido', 'error'); return false; }
-      if (v > tem + 0.005) { toast(`${de.label} tem ${fmt(tem)}`, 'error'); return false; }
-      const h = new Date(), key = getKey(h.getFullYear(), h.getMonth()), date = todayISO(), conta = getContas()[0].id, val = Math.round(v * 100) / 100, t0 = agoraTs();
-      ensureYear(h.getFullYear());
-      (db.events[key] = db.events[key] || []).push(
-        { id: t0, desc: `Movido para ${para.label}`.slice(0, 80), value: -val, cat: '', method: formaInvestimento(), type: 'eventual', date, investClass: de.id, conta, mov: 1 },
-        { id: agoraTs(), desc: `Veio de ${de.label}`.slice(0, 80), value: val, cat: '', method: formaInvestimento(), type: 'eventual', date, investClass: para.id, conta, mov: 1 });
-      saveDB();
-      renderAll();
-      toast(`${fmt(val)} movidos para ${para.label}`, 'success');
-    }
-  });
-}
-window.moverEntreClasses = moverEntreClasses;
+// v108: corrigir e mover um investimento ficam em abrirLugares/abrirTirar (fim do arquivo)
+let corrigirValorClasse, moverEntreClasses;
 window.buscarCambioAgora = buscarCambioAgora;
 
 // Quanto cada classe vale no fim de (y, m)
@@ -8473,7 +8415,7 @@ function classeHoje(c) {
   const h = new Date(), Y = h.getFullYear(), M = h.getMonth(), hoje = todayISO();
   const futuro = (getMonthData(Y, M).aportes || []).filter(it => it.investClass === c.id && isoDay(it.date) > hoje).reduce((a, it) => a + it.value, 0);
   const cent = v => Math.round(v * 100) / 100;
-  const valor = cent((carteiraEm(Y, M).porClasse[c.id] || 0) - futuro), q = ehDolar(c) ? cotacaoDolar(todayISO()) : null;
+  const valor = cent(Math.max(0, (carteiraEm(Y, M).porClasse[c.id] || 0) - futuro)), q = ehDolar(c) ? cotacaoDolar(todayISO()) : null;
   return { valor, aplicado: cent(Math.max(0, (getCarteira(Y, M).porClasse[c.id] || 0) - futuro)), futuro, usd: q ? cent(valor / q.valor) : null, cot: q ? q.valor : null };
 }
 // Grava quanto a classe vale hoje. tipo: 'rendimento' (o aplicado não muda),
@@ -9687,70 +9629,51 @@ function renderInvestClasses(cart) {
   const el = document.getElementById('investClassesList');
   if (!el) return;
   const lista = getInvestClasses();
-  if (!cart) { const f = investFimAtual(); cart = getCarteira(f.y, f.m); }
   if (!lista.length) {
     el.innerHTML = emptyState('trend', 'Nenhuma classe de investimento',
       'Cadastre onde você aplica: reserva de emergência, renda fixa, ações…', 'Nova classe', 'openInvestClassModal()');
     return;
   }
-  el.innerHTML = lista.map(c => `
-    <div class="method-row">
-      <span class="method-row-dot" style="background:${escapeHtml(c.color)}"></span>
-      <div class="method-row-main">
-        <div class="method-row-name">${escapeHtml(rotuloClasse(c))}${c.reserve ? '<span class="aporte-tag">reserva de emergência</span>' : ''}</div>
-        <div class="method-row-meta">${c.onde ? escapeHtml(c.onde) + ' · ' : ''}${fmt(cart.porClasse[c.id] || 0)} aplicados${c.ancora && c.ancora.date ? ` · conferido em ${c.ancora.date.split('-').reverse().join('/')}` : safeNum(c.opening, 0) > 0 ? ` · inclui ${fmt(c.opening)} de saldo inicial` : ''}${(db.goals || []).some(g => g.classe === c.id) ? ' · 🎯 caixinha de meta' : ''}</div>
-      </div>
-      <div class="method-row-actions">
-        <button class="btn-icon" title="Corrigir o valor de hoje" onclick="corrigirValorClasse(${jsArg(c.id)})">R$</button>
-        <button class="btn-icon" title="Mover para outro investimento" onclick="moverEntreClasses(${jsArg(c.id)})">⇄</button>
-        <button class="btn-icon" title="Editar" onclick="openInvestClassModal(${jsArg(c.id)})">✎</button>
-        <button class="btn-icon" title="Excluir" onclick="deleteInvestClass(${jsArg(c.id)})">✕</button>
-      </div>
-    </div>`).join('');
+  el.innerHTML = invGruposHTML();   // v108: por investimento, com os lugares dentro
 }
 
 function openInvestClassModal(id) {
   const atual = id ? getInvestClass(id) : null;
   const cor = atual ? atual.color : METHOD_PALETTE[(getInvestClasses().length + 3) % METHOD_PALETTE.length];
-  modal.show(atual ? 'Editar classe de investimento' : 'Nova classe de investimento', `
-    <div class="input-group"><label>Nome</label>
-      <input id="icName" placeholder="Ex: Tesouro Selic, CDB, Ações, Cripto" value="${atual ? escapeHtml(atual.label) : ''}"></div>
-    <div class="input-group"><label>Cor</label>
-      <input id="icColor" type="color" value="${escapeHtml(cor)}" style="height:40px"></div>
-    <div class="input-group"${atual && !(safeNum(atual.opening, 0) > 0) ? ' style="display:none"' : ''}><label>${atual ? 'Já tinha aplicado antes de usar o app (saldo inicial)' : 'Quanto já tem nela hoje (opcional)'}</label>
-      <input id="icOpening" type="text" inputmode="decimal" placeholder="0,00" value="${atual && safeNum(atual.opening, 0) > 0 ? escapeHtml(fmtInput(atual.opening)) : ''}">
-      <small class="muted" style="display:block;margin-top:4px;font-size:0.75rem">Entra no patrimônio, mas não conta como aporte de nenhum mês — não sai da sua conta nem mexe no resultado do mês.</small></div>
-    <div class="input-group"><label for="icGrupo">Grupo (opcional)</label>
-      <input id="icGrupo" list="icGrupos" maxlength="40" placeholder="Ex.: Reserva de emergência, Renda fixa" value="${atual && atual.grupo ? escapeHtml(atual.grupo) : ''}">
-      <datalist id="icGrupos">${[...new Set(['Reserva de emergência', 'Renda fixa', 'Renda variável', 'Exterior', 'Cripto', 'Previdência'].concat(getInvestClasses().map(c => c.grupo).filter(Boolean)))].map(g => `<option value="${escapeHtml(g)}">`).join('')}</datalist>
-      <small class="muted" style="display:block;margin-top:4px;font-size:0.75rem">Investimentos do mesmo grupo aparecem juntos, com o total do grupo.</small></div>
-    <div class="input-group"><label for="icOnde">Onde está o dinheiro (opcional)</label>
-      <input id="icOnde" maxlength="60" placeholder="Ex.: Inter · CDB liquidez diária" value="${atual && atual.onde ? escapeHtml(atual.onde) : ''}"></div>
-    <div class="input-group"><label for="icMoeda">Moeda</label><select id="icMoeda"><option value="">Real (R$)</option><option value="USD" ${atual && atual.moeda === 'USD' ? 'selected' : ''}>Dólar (US$)</option></select>
-      <small class="muted" style="display:block;margin-top:4px;font-size:0.75rem">Em dólar: você guarda em reais (o que sai da conta), o app converte pela cotação do dia e informa o valor em US$.</small></div>
-    <label style="display:flex;gap:10px;align-items:flex-start;font-size:0.9rem;cursor:pointer;margin-top:4px">
-      <input id="icReserve" type="checkbox" ${atual && atual.reserve ? 'checked' : ''} style="margin-top:3px">
-      <span>É minha <strong>reserva de emergência</strong><br><span class="muted" style="font-size:0.8rem">Dinheiro guardado para imprevistos. A Início mostra quantos meses de gastos ele cobre.</span></span>
-    </label>
+  const raiz = !atual || ehBase(atual), temIni = atual && safeNum(atual.opening, 0) > 0;   // v108
+  const campoIni = `<div class="input-group"><label for="icOpening">${atual ? 'Já tinha antes de usar o app' : 'Quanto já tem hoje (opcional)'}</label>
+      <input id="icOpening" type="text" inputmode="decimal" placeholder="0,00" value="${temIni ? escapeHtml(fmtInput(atual.opening)) : ''}">
+      <small class="muted" style="display:block;margin-top:4px;font-size:0.75rem">Não sai da sua conta. Para pôr dinheiro da conta, crie e toque em Guardar.</small></div>`;
+  modal.show(atual ? `Editar ${atual.label}` : 'Novo investimento', `
+    <div class="input-group"><label for="icName">Nome</label>
+      <input id="icName" maxlength="40" placeholder="Ex.: Renda fixa, Ações, Cripto" value="${atual ? escapeHtml(atual.label) : ''}"></div>
+    ${atual ? '' : `<div class="input-group"><label for="icOnde">Onde está (opcional)</label><input id="icOnde" maxlength="40" placeholder="Ex.: CDB Inter"></div>${campoIni}`}
+    ${raiz ? `<label class="lg-check"><input id="icReserve" type="checkbox" ${atual && atual.reserve ? 'checked' : ''}> É minha reserva de emergência</label>` : ''}
+    <details class="lg-mais"${atual ? ' open' : ''}><summary>Mais opções</summary>
+      <div class="pl-2" style="margin-top:8px"><div class="input-group"><label for="icColor">Cor</label><input id="icColor" type="color" value="${escapeHtml(cor)}" style="height:44px"></div>
+      <div class="input-group"><label for="icMoeda">Moeda</label><select id="icMoeda"><option value="">Real (R$)</option><option value="USD" ${atual && atual.moeda === 'USD' ? 'selected' : ''}>Dólar (US$)</option></select></div></div>
+      ${temIni ? campoIni : ''}
+    </details>
   `, {
     confirmLabel: atual ? 'Salvar' : 'Criar',
     onConfirm: () => {
       const label = document.getElementById('icName').value.trim();
-      if (!label) { toast('Dê um nome à classe', 'error'); return false; }
-      const dup = getInvestClasses().some(c => c.id !== id && c.label.toLowerCase() === label.toLowerCase());
-      if (dup) { toast('Já existe uma classe com esse nome', 'error'); return false; }
+      if (!label) { toast('Dê um nome ao investimento', 'error'); return false; }
+      const meu = raiz ? chaveGrupo(label) : chaveGrupo(nomeGrupo(atual)), k = chaveGrupo(label);
+      const dup = raiz ? gruposInvest().some(g => g.chave === k && !(atual && g.classes.includes(atual))) : k === meu || grupoDe(atual).classes.some(c => c !== atual && chaveGrupo(c.label) === k);
+      if (dup) { toast('Já existe um com esse nome', 'error'); return false; }
       const color = document.getElementById('icColor').value;
-      const reserve = document.getElementById('icReserve').checked;
+      const reserve = raiz ? document.getElementById('icReserve').checked : atual.reserve;
       const moeda = document.getElementById('icMoeda').value === 'USD' ? 'USD' : null;
-      const grupo = document.getElementById('icGrupo').value.trim().slice(0, 40), onde = document.getElementById('icOnde').value.trim().slice(0, 60);
-      const openingRaw = document.getElementById('icOpening').value.trim();
+      const onde = atual ? atual.onde || '' : document.getElementById('icOnde').value.trim().slice(0, 40), campoI = document.getElementById('icOpening');
+      const openingRaw = campoI ? campoI.value.trim() : '';
       const opening = openingRaw ? parseMoneyBR(openingRaw) : 0;
       if (!Number.isFinite(opening) || opening < 0) { toast('Saldo inicial inválido, ex.: 12.000,00', 'error'); return false; }
       if (atual) {
+        if (raiz) grupoDe(atual).classes.forEach(c => { if (c !== atual) c.grupo = label; c.reserve = reserve; });   // os lugares acompanham o nome
         atual.label = label; atual.color = color; atual.reserve = reserve;
+        if (raiz) delete atual.grupo;
         if (moeda) atual.moeda = moeda; else delete atual.moeda;
-        if (grupo) atual.grupo = grupo; else delete atual.grupo;
-        if (onde) atual.onde = onde; else delete atual.onde;
         if (opening > 0) { if (!(safeNum(atual.opening, 0) > 0)) atual.openingDate = todayISO(); atual.opening = opening; }
         else { delete atual.opening; delete atual.openingDate; }
       } else {
@@ -9758,7 +9681,7 @@ function openInvestClassModal(id) {
           .replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'classe';
         let novo = base, i = 2;
         while (getInvestClasses().some(c => c.id === novo) || novo === 'withdrawals') novo = `${base}-${i++}`;
-        const nova = { id: novo, label, color, reserve, ...(moeda ? { moeda } : {}), ...(grupo ? { grupo } : {}), ...(onde ? { onde } : {}) };
+        const nova = { id: novo, label, color, reserve, ...(moeda ? { moeda } : {}), ...(onde ? { onde } : {}) };
         db.investClasses.push(nova);
         if (opening > 0) somarJaGuardado(nova, opening);   // v90: ponto de partida hoje (em dólar, o valor digitado é em reais)
       }
@@ -9766,7 +9689,7 @@ function openInvestClassModal(id) {
       rebuildInvestClassDropdowns();
       renderInvest();
       if (document.getElementById('dashboard').classList.contains('active')) renderDashboard();
-      toast(atual ? 'Classe atualizada' : 'Classe criada', 'success');
+      toast(atual ? 'Investimento atualizado' : 'Investimento criado', 'success');
     }
   });
 }
@@ -9808,12 +9731,12 @@ async function deleteInvestClass(id) {
     if (document.getElementById('dashboard').classList.contains('active')) renderDashboard();
   };
   if (usos > 0) {
-    const destinos = getInvestClasses().filter(x => x.id !== id);
+    const destinos = classesAtivas().filter(x => x.id !== id);
     return modal.show('Classe em uso', `
       <p style="margin:0 0 12px"><strong>${escapeHtml(c.label)}</strong> tem valores em ${usos} registro${usos === 1 ? '' : 's'}.
       Escolha para qual classe eles vão antes de excluir — nada é perdido.</p>
       <div class="input-group"><label>Passar os valores para</label>
-        <select id="icMoveTo">${destinos.map(d => `<option value="${escapeHtml(d.id)}">${escapeHtml(d.label)}</option>`).join('')}</select></div>
+        <select id="icMoveTo">${destinos.map(d => `<option value="${escapeHtml(d.id)}">${escapeHtml(rotuloClasse(d))}</option>`).join('')}</select></div>
     `, {
       confirmLabel: 'Mover e excluir',
       onConfirm: () => {
@@ -9831,9 +9754,9 @@ async function deleteInvestClass(id) {
 
 // Selects de classe (formulário Adicionar e Adicionar rápido).
 // v105: nome com o grupo ("Reserva de emergência · CDB Inter")
-function rotuloClasse(c) { return c ? (c.grupo && c.grupo !== c.label ? `${c.grupo} · ${c.label}` : c.label) : ''; }
+function rotuloClasse(c) { return c ? (!ehBase(c) ? `${c.grupo} · ${c.label}` : c.onde ? `${c.label} · ${c.onde}` : c.label) : ''; }
 function rebuildInvestClassDropdowns() {
-  const lista = getInvestClasses();
+  const lista = classesAtivas();   // v108
   const opts = lista.map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(rotuloClasse(c))}</option>`).join('');
   ['outInvestType', 'qaInvestClass', 'qaProvClasse', 'inProvClasse'].forEach(id => {
     const sel = document.getElementById(id);
@@ -12543,12 +12466,12 @@ function renderProfitability() {
   const somaAlvo = classes.reduce((a, c) => a + safeNum(c.target, 0), 0);
   const rCls = v => v > 0.004 ? 'pos' : v < -0.004 ? 'neg' : '';
 
-  const linhas = classes.map(c => {
+  const linhas = classesAtivas().map(c => {
     const p = cm.porClasse[c.id];
     const r = p.mercado - p.aplicado;
     const peso = cm.mercado > 0 ? p.mercado / cm.mercado * 100 : 0;
     const alvo = safeNum(c.target, 0);
-    const desvio = peso - alvo;
+    const desvio = (cm.mercado > 0 ? mercadoDoAlvo(c, cm) / cm.mercado * 100 : 0) - alvo;
     const desvioTag = alvo > 0
       ? `<span class="cart-desvio ${Math.abs(desvio) < 1 ? 'ok' : desvio > 0 ? 'acima' : 'abaixo'}">${Math.abs(desvio) < 1 ? 'no alvo' : (desvio > 0 ? '+' : '−') + pctFmt(Math.abs(desvio)).replace('%', ' p.p.')}</span>` : '';
     const provC = prov.porClasse[c.id] || 0;
@@ -12557,7 +12480,7 @@ function renderProfitability() {
       provC > 0 ? `proventos 12m ${fmt(provC)}` : ''
     ].filter(Boolean).join(' · ');
     return `<tr>
-      <td><span class="method-row-dot" style="background:${safeColor(c.color)}"></span>${escapeHtml(rotuloClasse(c))}<div class="cart-sub">${c.onde ? escapeHtml(c.onde) + ' · ' : ''}${p.usd != null ? fmtUSD(p.usd) + ' · ' : ''}${sub}</div></td>
+      <td><span class="method-row-dot" style="background:${safeColor(c.color)}"></span>${escapeHtml(rotuloClasse(c))}<div class="cart-sub">${c.onde && !ehBase(c) ? escapeHtml(c.onde) + ' · ' : ''}${p.usd != null ? fmtUSD(p.usd) + ' · ' : ''}${sub}</div></td>
       <td class="table-num">${fmt(p.aplicado)}</td>
       <td class="table-num">${fmt(p.mercado)}</td>
       <td class="table-num ${rCls(r)}">${p.informado ? sinal(r) + (p.aplicado > 0 ? `<div class="cart-sub">${(r >= 0 ? '+' : '−') + pctFmt(Math.abs(r / p.aplicado * 100))}</div>` : '') : '—'}</td>
@@ -12637,8 +12560,8 @@ function openMercadoModal() {
 }
 function openAlvoModal() {
   const cm = getCarteiraMercado();
-  const classes = getInvestClasses();
-  const peso = c => cm.mercado > 0 ? (cm.porClasse[c.id].mercado / cm.mercado * 100) : 0;
+  const classes = classesAtivas().filter(c => ehBase(c) || safeNum(c.target, 0) > 0 || !grupoDe(c).base);   // v108: por investimento, não por lugar
+  const peso = c => cm.mercado > 0 ? (mercadoDoAlvo(c, cm) / cm.mercado * 100) : 0;
   modal.show('Alocação-alvo', `
     <p class="muted" style="margin:0 0 12px;font-size:.88rem">Quanto de cada classe você quer ter na carteira. O app mostra o desvio e sugere como dividir os próximos aportes. Deixe vazio as que não entram na conta.</p>
     ${classes.map(c => `
@@ -15904,6 +15827,7 @@ function ansAjuda() {
     '<em>como vou fechar o mês?</em> · <em>quanto economizei?</em> · <em>minha reserva cobre quantos meses?</em>',
     '<em>quanto gastei hoje / esta semana / com delivery?</em> · <em>maiores gastos</em>',
     'Para lançar: <em>gastei 32 no ifood</em> · <em>recebi 3.200 de salário</em>',
+    'Para tirar dos investimentos: <em>tirei 500 da reserva para pagar o mecânico</em> · <em>passei 1.000 da renda fixa para ações</em>',
     'Para vigiar: <em>me avise se delivery passar de 300</em>',
     'Para planejar: <em>posso comprar um PS5 de 4.960 em 10x?</em> · <em>quanto custa manter um carro de 70 mil?</em> · <em>planejar uma viagem</em>'
   ])}`;
@@ -16772,7 +16696,7 @@ function aDevolverEm(y, m) {
 }
 function abrirConferirSaldos(sugestao) {   // 'acerto' = a diferença não é rendimento (ex.: devolveu dinheiro)
   const now = new Date(), Y = now.getFullYear(), M = now.getMonth(), D = now.getDate();
-  const contas = getContas(), classes = getInvestClasses();
+  const contas = getContas(), classes = classesAtivas();
   const linha = (id, cor, nome, valor, sub, extra = '', usd = false) => `
     <div class="conferir-linha" data-atual="${valor}"${usd ? ' data-usd="1"' : ''}>
       <div class="nome"><span class="method-row-dot" style="background:${safeColor(cor)}"></span><span>${escapeHtml(nome)}</span></div>
@@ -16792,7 +16716,7 @@ function abrirConferirSaldos(sugestao) {   // 'acerto' = a diferença não é re
       ${contas.map(c => linha('cfC_' + c.id, c.cor, c.nome, Math.round(getSaldoAcumulado(Y, M, D, c.id) * 100) / 100)).join('')}
       <h4 id="cfInvestimentos">Investimentos e dinheiro guardado</h4>
       ${classes.map(c => { const h = classeHoje(c), v = h.usd != null ? h.usd : h.valor, pt = pontoDaClasse(c, Y * 12 + M);
-        return linha('cfI_' + c.id, c.color, c.label + (h.usd != null ? ' (US$)' : ''), v, h.usd != null ? `≈ ${fmt(h.valor)}` : pt ? `informado em ${pt.date.split('-').reverse().slice(0, 2).join('/')}` : (c.reserve ? 'reserva' : ''), tipoDif(c, v), h.usd != null); }).join('')}
+        return linha('cfI_' + c.id, c.color, rotuloClasse(c) + (h.usd != null ? ' (US$)' : ''), v, h.usd != null ? `≈ ${fmt(h.valor)}` : pt ? `informado em ${pt.date.split('-').reverse().slice(0, 2).join('/')}` : (c.reserve ? 'reserva' : ''), tipoDif(c, v), h.usd != null); }).join('')}
       <button type="button" class="link-btn" style="margin-top:8px" onclick="conferirNovoLugar()">+ Tenho dinheiro em outro lugar</button>
       <h4>Talvez tenha que devolver</h4>
       ${abertos.length ? abertos.map(x => `
@@ -16828,7 +16752,7 @@ function salvarConferencia() {
   const now = new Date(), Y = now.getFullYear(), M = now.getMonth(), D = now.getDate();
   let mudou = 0;
   // valida tudo antes de gravar qualquer coisa
-  for (const c of getInvestClasses()) { const v = readMoney('cfI_' + c.id); if (!Number.isFinite(v) || v < 0) { toast(`Valor inválido em ${c.label}`, 'error'); return false; } }
+  for (const c of classesAtivas()) { const v = readMoney('cfI_' + c.id); if (!Number.isFinite(v) || v < 0) { toast(`Valor inválido em ${c.label}`, 'error'); return false; } }
   for (const c of getContas()) { if (!Number.isFinite(readMoney('cfC_' + c.id))) { toast(`Valor inválido em ${c.nome}`, 'error'); return false; } }
   for (const c of getContas()) {
     const v = readMoney('cfC_' + c.id);
@@ -16839,7 +16763,7 @@ function salvarConferencia() {
       if (conta) { definirAncoraConta(conta, { anchorKey: getKey(Y, M), anchorDate: todayISO(), value: v, ts: Date.now(), antes: Math.round(atualC * 100) / 100 }); mudou++; }
     }
   }
-  for (const c of getInvestClasses()) {
+  for (const c of classesAtivas()) {
     const h = classeHoje(c), v = readMoney('cfI_' + c.id), atual = h.usd != null ? h.usd : h.valor;   // v104: em dólar, US$
     if (Math.abs(v - atual) < 0.005) continue;
     informarValorClasse(c, v, atual > 0.004 ? (document.getElementById('cfT_' + c.id) || {}).value || 'acerto' : 'guardado');
@@ -17267,8 +17191,9 @@ function metaInfo(g) {
   const fluxos = [];
   if (c) {
     const cm = getCarteiraMercado();
-    guardado = Math.max(0, (cm.porClasse[c.id] || { mercado: 0 }).mercado - (typeof aDevolverNaClasse === 'function' ? aDevolverNaClasse(c.id) : 0));   // v91: o que talvez devolva não conta
-    for (let t = tNow - 11; t <= tNow; t++) fluxos.push({ t, v: (getMonthData(Math.floor(t / 12), t % 12).porClasse || {})[c.id] || 0 });
+    const lug = lugaresDaMeta(c);   // v108: todos os lugares da caixinha
+    guardado = Math.max(0, lug.reduce((a, x) => a + (cm.porClasse[x.id] || { mercado: 0 }).mercado - aDevolverNaClasse(x.id), 0));   // v91: o que talvez devolva não conta
+    for (let t = tNow - 11; t <= tNow; t++) { const pc = getMonthData(Math.floor(t / 12), t % 12).porClasse || {}; fluxos.push({ t, v: lug.reduce((a, x) => a + (pc[x.id] || 0), 0) }); }
     // caixinha que começou com o valor anotado: as anotações antigas seguem contando no ritmo
     if (g.histAnotado) Object.entries(g.contributions || {}).forEach(([k, v]) => {
       const [yy, mm] = k.split('-').map(Number);
@@ -17326,7 +17251,7 @@ function cardMeta(g) {
       linhas.push(`<span class="muted">No seu ritmo (${fmt(i.ritmo)}/mês), chega em ${mesAno(i.chegaT)}${atraso > 0 ? ` — ${atraso} ${atraso === 1 ? 'mês' : 'meses'} depois do prazo` : ''}.</span>`);
     } else linhas.push('<span class="muted">Ainda sem ritmo: guarde todo mês para eu estimar quando você chega.</span>');
   }
-  const dvM = i.c && typeof aDevolverNaClasse === 'function' ? aDevolverNaClasse(i.c.id) : 0;   // v91
+  const dvM = i.c ? lugaresDaMeta(i.c).reduce((a, x) => a + aDevolverNaClasse(x.id), 0) : 0;   // v91
   const aviso = (i.manual ? `<div class="mt-aviso">Esta meta ainda é só uma anotação (${fmt(i.guardado)} registrados) e não mexe na conta nem nos investimentos. <button type="button" class="link-btn" onclick="ligarMetaModal(${id})">Ligar a uma caixinha</button></div>` : '')
     + (dvM > 0.004 ? `<div class="mt-aviso">${fmt(dvM)} desta caixinha talvez tenham que ser devolvidos — ficam fora do progresso até você resolver em <button type="button" class="link-btn" onclick="abrirConferirSaldos()">Conferir saldos</button>.</div>` : '');
   let movs = '';
@@ -17553,7 +17478,7 @@ window.desfazerRealizada = desfazerRealizada;
 // ══════════════════════════════════════════════════════════════════════
 (function () {
   const $ = id => document.getElementById(id);
-  let aberta = null, mesAberto = null, cdiAberto = false, verZeradas = false, dentro = false;
+  let mesAberto = null, cdiAberto = false, dentro = false;
   const pct1 = v => v.toLocaleString('pt-BR', { maximumFractionDigits: 1 }) + '%';
   const sinal = v => (v >= 0 ? '+' : '−') + fmt(Math.abs(v));
   const ddmm = iso => String(iso || '').split('-').reverse().slice(0, 2).join('/');
@@ -17571,56 +17496,7 @@ window.desfazerRealizada = desfazerRealizada;
     </div>`;
   }
 
-  function htmlOnde(cm) {
-    const classes = getInvestClasses(), prov = getProventos(12), h = new Date();
-    const somaAlvo = classes.reduce((a, c) => a + safeNum(c.target, 0), 0);
-    const lista = classes.map(c => ({ c, p: cm.porClasse[c.id] || { aplicado: 0, mercado: 0, informado: false }, meta: (db.goals || []).find(g => g.classe === c.id && !g.realizada) }))
-      .sort((a, b) => b.p.mercado - a.p.mercado);
-    const vivas = lista.filter(x => x.p.mercado > 0.004 || x.c.reserve || x.meta), zeradas = lista.filter(x => !vivas.includes(x));
-    const base = cm.mercado > 0 ? cm.mercado : 1;
-    const barra = vivas.filter(x => x.p.mercado > 0).map(x => `<span style="width:${x.p.mercado / base * 100}%;background:${safeColor(x.c.color)}" title="${escapeHtml(x.c.label)}"></span>`).join('');
-    const linha = x => {
-      const { c, p, meta } = x, id = jsArg(c.id), r = p.mercado - p.aplicado;
-      const peso = cm.mercado > 0 ? p.mercado / cm.mercado * 100 : 0, alvo = safeNum(c.target, 0);
-      const sub = [c.onde ? escapeHtml(c.onde) : '', p.usd != null ? fmtUSD(p.usd) : '', `${pct1(peso)} da carteira`, alvo > 0 ? `alvo ${pct1(alvo)}` : '', p.informado && Math.abs(r) >= 0.005 ? `<span class="${r >= 0 ? 'pos' : 'neg'}">${sinal(r)}</span>` : ''].filter(Boolean).join(' · ');
-      const mi = meta && typeof metaInfo === 'function' ? metaInfo(meta) : null;
-      const dvC = typeof aDevolverNaClasse === 'function' ? aDevolverNaClasse(c.id) : 0;   // v91
-      const tags = (c.reserve ? '<span class="iv-tag">reserva</span>' : '') + (mi ? `<span class="iv-tag meta">🎯 ${Math.round(mi.pct)}%</span>` : '') + (dvC > 0.004 ? '<span class="iv-tag dev">talvez devolva</span>' : '');
-      let det = '';
-      if (aberta === c.id) {
-        const partes = [`Aplicado: <strong>${fmt(p.aplicado)}</strong>`];
-        if (p.usd != null) partes.push(`Em dólar: <strong>${fmtUSD(p.usd)}</strong>`);
-        partes.push(p.informado ? `Vale hoje: <strong>${fmt(p.mercado)}</strong> (${p.pelaCotacao ? 'pela cotação de' : 'informado em'} ${ddmm(p.data)})` : 'Sem rendimento informado: vale o que foi aplicado.');
-        if (c.ancora && c.ancora.date) partes.push(`${c.ancora.motivo === 'guardado' ? 'Já estava guardado' : 'Conferido'} em ${c.ancora.date.split('-').reverse().join('/')}`);
-        if (alvo > 0) { const d = peso - alvo; partes.push(`Alvo ${pct1(alvo)} · está em ${pct1(peso)} (${Math.abs(d) < 1 ? 'no alvo' : `${d > 0 ? '+' : '−'}${Math.abs(d).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} p.p.`})`); }
-        if (c.reserve) partes.push(coberturaReserva(cm.reserva, h.getFullYear(), h.getMonth()).texto);
-        if ((prov.porClasse[c.id] || 0) > 0) partes.push(`Proventos nos últimos 12 meses: ${fmt(prov.porClasse[c.id])}`);
-        if (mi) partes.push(`Meta <strong>${escapeHtml(meta.name)}</strong>: ${escapeHtml(mi.frase)}`);
-        if (dvC > 0.004) partes.push(`Talvez tenha que devolver: <strong>${fmt(dvC)}</strong> — está aqui, mas fica fora do seu patrimônio.`);
-        det = `<div class="iv-det" onclick="event.stopPropagation()">${partes.join('<br>')}
-          <div class="iv-acoes"><button type="button" class="btn primary" onclick="ivGuardar(${id})">Guardar</button><button type="button" class="btn" onclick="corrigirValorClasse(${id})">Corrigir valor</button><button type="button" class="btn" onclick="moverEntreClasses(${id})">Mover</button><button type="button" class="btn" onclick="openInvestClassModal(${id})">Editar</button><button type="button" class="btn" onclick="deleteInvestClass(${id})">Excluir</button></div></div>`;
-      }
-      return `<div class="iv-cl" role="button" tabindex="0" onclick="ivAbrirClasse(${id})" onkeydown="if(event.key==='Enter') ivAbrirClasse(${id})">
-        <div class="iv-cl-top"><span class="method-row-dot" style="background:${safeColor(c.color)}"></span><span class="iv-cl-nome">${escapeHtml(c.label)}</span>${tags}<span class="iv-cl-val">${fmt(p.mercado)}</span></div>
-        <div class="iv-cl-sub">${sub}</div>${det}</div>`;
-    };
-    const prv = prov.total > 0 ? `<p class="iv-dica" style="margin:10px 0 0">Proventos nos últimos 12 meses: <strong>${fmt(prov.total)}</strong> (isentos ${fmt(prov.isento)} · tributáveis ${fmt(prov.tributavel)}).</p>` : '';
-    return `<h2>Onde está o seu dinheiro</h2>
-      ${barra ? `<div class="iv-barra">${barra}</div>` : ''}
-      ${(() => {   // v105: por grupo, com o total de cada um
-        if (!vivas.length) return '<p class="iv-dica">Nada aplicado ainda.</p>';
-        const grupos = {};
-        vivas.forEach(x => { const g = x.c.grupo || ''; (grupos[g] = grupos[g] || []).push(x); });
-        const nomes = Object.keys(grupos).filter(Boolean).sort((a, b) => grupos[b].reduce((s, x) => s + x.p.mercado, 0) - grupos[a].reduce((s, x) => s + x.p.mercado, 0));
-        return nomes.map(g => { const tot = grupos[g].reduce((s, x) => s + x.p.mercado, 0);
-          return `<div class="iv-grupo"><span>${escapeHtml(g)}</span><b>${fmt(tot)}<small>${pct1(tot / base * 100)}</small></b></div>${grupos[g].map(linha).join('')}`; }).join('')
-          + (grupos[''] ? (nomes.length ? '<div class="iv-grupo"><span>Sem grupo</span></div>' : '') + grupos[''].map(linha).join('') : '');
-      })()}
-      ${zeradas.length ? `<button type="button" class="link-btn" style="margin-top:6px" onclick="ivVerZeradas()">${verZeradas ? 'Esconder' : 'Ver'} ${zeradas.length} classe${zeradas.length === 1 ? '' : 's'} sem saldo</button>${verZeradas ? zeradas.map(linha).join('') : ''}` : ''}
-      ${prv}
-      ${somaAlvo > 0 && Math.abs(somaAlvo - 100) >= 0.5 ? `<p class="iv-dica" style="margin-top:8px">A soma dos alvos está em ${pct1(somaAlvo)} — o ideal é 100%.</p>` : ''}
-      <div class="iv-rodape"><button type="button" class="btn" onclick="openInvestClassModal()">+ Nova classe</button><button type="button" class="btn" onclick="openAlvoModal()">Alocação-alvo</button></div>`;
-  }
+  function htmlOnde(cm) { return `<h2>Onde está o seu dinheiro</h2>${invGruposHTML(cm)}`; }   // v108
 
   function htmlRebal() {
     const somaAlvo = getInvestClasses().reduce((a, c) => a + safeNum(c.target, 0), 0);
@@ -17642,7 +17518,7 @@ window.desfazerRealizada = desfazerRealizada;
 
   function htmlMovs() {
     const y = currentYear, lim = ultimoMesRealizado(y), classes = getInvestClasses();
-    const nome = id => (classes.find(c => c.id === id) || {}).label || id;
+    const nome = id => rotuloClasse(classes.find(c => c.id === id)) || id;
     let tAp = 0, tRt = 0;
     const meses = months.map((_, i) => { const f = investFlowsMonth(y, i); tAp += f.aportes; tRt += f.retiradas; return f; });
     const linhas = [], vazios = [];
@@ -17692,8 +17568,6 @@ window.desfazerRealizada = desfazerRealizada;
       + `<section class="panel" id="ivOnde">${htmlOnde(cm)}</section>`
       + htmlRebal() + `<div id="ivCdiBox">${htmlCdi()}</div>` + `<div id="ivMovsBox">${htmlMovs()}</div>` + htmlParcelas(cm);
   }
-  window.ivAbrirClasse = id => { aberta = aberta === id ? null : id; const el = $('ivOnde'); if (el) el.innerHTML = htmlOnde(getCarteiraMercado()); };
-  window.ivVerZeradas = () => { verZeradas = !verZeradas; const el = $('ivOnde'); if (el) el.innerHTML = htmlOnde(getCarteiraMercado()); };
   window.ivAbrirMes = i => { mesAberto = mesAberto === i ? null : i; const el = $('ivMovsBox'); if (el) el.innerHTML = htmlMovs(); };
   window.ivCdi = () => { cdiAberto = !cdiAberto; const el = $('ivCdiBox'); if (el) el.innerHTML = htmlCdi(); };
   window.ivGuardar = id => {
@@ -18756,10 +18630,10 @@ html.valores-ocultos .hh-amount, html.valores-ocultos #homeHero .hh-cents { filt
 .ios-row-chev { color: var(--text-soft); font-size: 1.2rem; margin-left: 2px; }
 .ios-rosca { display: flex; align-items: center; gap: 18px; }
 .ios-rosca svg { width: 124px; height: 124px; flex: none; }
-.ios-rosca .ios-leg { flex: 1; min-width: 0; display: grid; gap: 7px; }
+.ios-rosca .ios-leg { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; }
 .ios-leg-i { display: flex; align-items: center; gap: 8px; font-size: .86rem; }
 .ios-leg-i i { width: 9px; height: 9px; border-radius: 50%; flex: none; }
-.ios-leg-i span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.ios-leg-i span { flex: 1; min-width: 0; overflow-wrap: anywhere; line-height: 1.25; color: var(--text); }
 .ios-leg-i b { font-weight: 600; color: var(--text-muted); }
 .ios-nota { font-size: .76rem; color: var(--text-muted); margin: 8px 6px 0; }
 .ios-total { display: flex; justify-content: space-between; padding: 13px 16px; font-weight: 700; border-top: .5px solid var(--sep); }
@@ -18848,13 +18722,14 @@ button.ios-mini { cursor: pointer; }
       const fc = fats.filter(f => f.conta === c.id);
       return linha(av(c.nome, c.cor), esc(c.nome), atual ? 'saldo de hoje' : `fim de ${mes}`, fmt(v), fc.length ? `fatura ${fmt(fc.reduce((a, f) => a + f.valor, 0))} · dia ${Math.min(...fc.map(f => f.dia))}` : null, "navTo('config')", v < 0 ? 'neg' : '');
     }).join('');
-    const linhasCl = classes.map(({ c, v }) => {
-      const cob = c.reserve ? coberturaReserva(v, Y, M) : null;
-      const sub = c.reserve ? (cob.meses ? `reserva · cobre ${cob.meses.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} meses` : 'reserva de emergência') : ((pt => pt ? `informado em ${pt.date.split('-').reverse().slice(0, 2).join('/')}` : 'investimento')(pontoDaClasse(c, Y * 12 + M)));
-      const usd = det.carteira.dolares && det.carteira.dolares[c.id];   // v104
-      const sub2 = [c.onde ? esc(c.onde) : '', usd != null ? fmtUSD(usd) : '', sub].filter(Boolean).join(' · ');   // v105
-      return linha(av(c.label, c.color), esc(rotuloClasse(c)), sub2, fmt(v), null, "navTo('investimentos')");
-    }).join('');
+    const linhasCl = gruposInvest(classes.map(x => x.c)).map(g => {   // v108: uma linha por investimento, com os lugares embaixo
+      const itens = g.classes.map(c => classes.find(x => x.c === c)), v = itens.reduce((a, x) => a + x.v, 0), c = g.base || g.classes[0];
+      const cob = c.reserve ? coberturaReserva(v, Y, M) : null, comValor = itens.filter(x => x.v > 0.004);
+      const lug = comValor.length > 1 || comValor.some(x => !ehBase(x.c) || x.c.onde) ? comValor.map(x => ehBase(x.c) && !x.c.onde ? 'sem lugar definido' : esc(nomeLugar(x.c))).join(', ') : '';
+      const sub = c.reserve ? (cob.meses ? `cobre ${cob.meses.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} ${Math.round(cob.meses * 10) / 10 < 2 ? 'mês' : 'meses'}` : lug ? '' : 'reserva de emergência') : lug ? '' : ((pt => pt ? `informado em ${pt.date.split('-').reverse().slice(0, 2).join('/')}` : 'investimento')(pontoDaClasse(c, Y * 12 + M)));
+      const dol = det.carteira.dolares || {}, usd = g.classes.reduce((a, x) => a + (dol[x.id] || 0), 0);   // v104
+      return { v, h: linha(av(g.nome, c.color), esc(g.nome), [lug, usd > 0 ? fmtUSD(usd) : '', sub].filter(Boolean).join(' · '), fmt(v), null, "navTo('investimentos')") };
+    }).sort((a, b) => b.v - a.v).map(x => x.h).join('');
     const linhaDev = dev > 0 ? linha(av('↩', '#8E8E93'), 'Talvez tenha que devolver', typeof ondeDevolver === 'function' ? ondeDevolver(Y, M) : '', '−' + fmt(dev), null, 'abrirConferirSaldos()') : '';
     const graf = linha(`<span class="ios-av" style="--c:var(--text-muted)"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round"><path d="M5 20V12"/><path d="M12 20V5"/><path d="M19 20v-9"/></svg></span>`, 'Ver gráficos', 'Por conta e evolução do patrimônio', null, null, "iosGraficos()");
     const linhasFat = det.faturas.map(f => linha(av(methodLabel(f.metodo), '#8E8E93'), `Fatura ${esc(methodLabel(f.metodo))}`, subFatura(f), '−' + fmt(f.valor), null, "navTo('gastos')")).join('')
@@ -19140,7 +19015,8 @@ button.ios-mini { cursor: pointer; }
     const h = new Date(), tH = h.getFullYear() * 12 + h.getMonth(), out = [];
     for (let t = tH - meses + 1; t <= tH; t++) {
       const c = t === tH ? carteiraEm(Math.floor(t / 12), t % 12) : patrimonioDetalhe(Math.floor(t / 12), t % 12).carteira, fl = getMonthData(Math.floor(t / 12), t % 12);
-      out.push({ t, v: id ? (c.porClasse[id] || 0) : c.total, fluxo: id ? ((fl.porClasse || {})[id] || 0) : fl.investido });
+      const som = o => id.reduce((a, x) => a + ((o || {})[x] || 0), 0);   // v108: id = lugares do investimento
+      out.push({ t, v: id ? som(c.porClasse) : c.total, fluxo: id ? som(fl.porClasse) : fl.investido });
     }
     return out;
   }
@@ -19154,17 +19030,18 @@ button.ios-mini { cursor: pointer; }
       <path d="${linha} L${W},${H} L0,${H} Z" fill="url(#ivGrad)"/><path d="${linha}" fill="none" stroke="${cor}" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/></svg>`;
   }
   function invHTML() {
-    const cm = getCarteiraMercado(), classes = getInvestClasses(), rend = cm.mercado - cm.aplicado, temM = cm.temMercado && !cm.legado;
-    const vivas = classes.map(c => ({ c, v: (cm.porClasse[c.id] || {}).mercado || 0 })).filter(x => x.v > 0.004).sort((a, b) => b.v - a.v);
-    if (sel && !vivas.some(x => x.c.id === sel)) sel = null;
-    const pts = serie(sel), ini = pts[0].v, fim = pts[pts.length - 1].v, dif = fim - ini;
+    const cm = getCarteiraMercado(), rend = cm.mercado - cm.aplicado, temM = cm.temMercado && !cm.legado;
+    const vivas = gruposInvest().map(g => ({ g, c: g.base || g.classes[0], v: g.classes.reduce((a, c) => a + ((cm.porClasse[c.id] || {}).mercado || 0), 0) })).filter(x => x.v > 0.004).sort((a, b) => b.v - a.v);
+    const gs = sel && vivas.find(x => x.g.chave === sel);
+    if (!gs) sel = null;
+    const pts = serie(gs ? gs.g.classes.map(c => c.id) : null), ini = pts[0].v, fim = pts[pts.length - 1].v, dif = fim - ini;
     const pos = pts.slice(1).reduce((a, p) => a + p.fluxo, 0), outro = dif - pos;   // quanto foi dinheiro novo, quanto foi rendimento/acerto
-    const nomeSel = sel ? (getInvestClass(sel) || {}).label : 'Todos os investimentos';
+    const nomeSel = gs ? gs.g.nome : 'Todos os investimentos';
     const topo = `<div class="ios-card ios-hero"><div class="ios-l">Valor atual</div><div class="ios-v">${fmt(cm.mercado)}</div>
       <div class="ios-s">${temM ? `aplicado ${fmt(cm.aplicado)} · <span class="${rend >= 0 ? 'pos' : 'neg'}">${sinal(rend)}${cm.aplicado > 0 ? ` (${(rend >= 0 ? '+' : '−') + pct1(Math.abs(rend / cm.aplicado * 100))})` : ''}</span> de rendimento` : 'valor aplicado — informe quanto vale hoje para ver quanto rendeu'}</div>
       ${typeof aDevolverInvestido === 'function' && aDevolverInvestido() > 0.004 ? `<div class="ios-s" style="margin-top:4px">Inclui ${fmt(aDevolverInvestido())} que talvez você tenha que devolver.</div>` : ''}
       <div class="ios-acoes2"><button type="button" class="ios-pill on" onclick="openMercadoModal()">Atualizar valores</button></div>${cotacaoHTML()}</div>`;
-    const chips = `<div class="ios-chips"><button type="button" class="ios-pill${sel ? '' : ' on'}" onclick="ivIosSel(null)">Todos</button>${vivas.map(x => `<button type="button" class="ios-pill${sel === x.c.id ? ' on' : ''}" onclick="ivIosSel(${jsArg(x.c.id)})">${esc(x.c.label)}</button>`).join('')}</div>`;
+    const chips = `<div class="ios-chips"><button type="button" class="ios-pill${sel ? '' : ' on'}" onclick="ivIosSel(null)">Todos</button>${vivas.map(x => `<button type="button" class="ios-pill${sel === x.g.chave ? ' on' : ''}" onclick="ivIosSel(${jsArg(x.g.chave)})">${esc(x.g.nome)}</button>`).join('')}</div>`;
     const evol = `<div class="ios-sec">Evolução</div>${chips}<div class="ios-card ios-graf">
       <div class="ios-graf-l">${esc(nomeSel)}</div><div class="ios-graf-v">${fmt(fim)}</div>
       <div class="ios-graf-d ${dif >= 0 ? 'pos' : 'neg'}">${sinal(dif)}${ini > 0 ? ` (${(dif >= 0 ? '+' : '−') + pct1(Math.abs(dif / ini * 100))})` : ''} em ${meses === 12 ? '12 meses' : '6 meses'}</div>
@@ -19174,10 +19051,10 @@ button.ios-mini { cursor: pointer; }
       <p class="ios-nota" style="margin:10px 0 0">Cada mês pelo último valor que você informou até ali, mais o que entrou e saiu depois.</p></div>`;
     let dist = '';
     if (vivas.length) {
-      const fat = vivas.map(x => ({ v: x.v, cor: corAv(x.c.color), nome: x.c.label, alvo: safeNum(x.c.target, 0) }));
+      const fat = vivas.map(x => ({ v: x.v, cor: corAv(x.c.color), nome: x.g.nome, alvo: safeNum(x.c.target, 0) }));
       dist = `<div class="ios-sec">Distribuição</div><div class="ios-card"><div class="ios-rosca">${rosca(fat, cm.mercado, mil(cm.mercado))}
         <div class="ios-leg">${fat.map(f => `<div class="ios-leg-i"><i style="background:${f.cor}"></i><span>${esc(f.nome)}</span><b>${pct1(f.v / cm.mercado * 100)}${f.alvo ? ` <small style="font-weight:500">/ ${pct1(f.alvo)}</small>` : ''}</b></div>`).join('')}</div></div>
-        ${fat.some(f => f.alvo) ? '<p class="ios-nota" style="margin:10px 0 0">Depois da barra: o seu alvo para cada classe.</p>' : ''}</div>`;
+        ${fat.some(f => f.alvo) ? '<p class="ios-nota" style="margin:10px 0 0">Depois da barra: o seu alvo para cada um.</p>' : ''}</div>`;
     }
     return topo + evol + dist;
   }
@@ -20540,6 +20417,553 @@ window.faturaRotulo = function (it, y, m, on, curto) {
 .pl-lanc summary { cursor: pointer; font-weight: 600; font-size: .9rem; margin-bottom: 10px; }
 .pl-desk { margin-top: 16px; }
 .pl-botoes { display: flex; flex-wrap: wrap; gap: 8px; }
+</style>
+<script>
+// ══════════════════════════════════════════════════════════════════════
+// v108 · LUGARES DE CADA INVESTIMENTO E "TIRAR DINHEIRO".
+// Um investimento (Reserva, Renda fixa…) é um GRUPO de lugares (CDB Inter,
+// Tesouro Selic…). Por dentro cada lugar é uma classe com `grupo`; a classe
+// que tem o nome do grupo é a BASE: guarda o que ainda não tem lugar definido,
+// ou, se for o único lugar, o nome dele em `onde`. O total é sempre a soma.
+// Editar tudo numa tela só (abrirLugares): trocar de lugar vira `mov: 1`, e só
+// quando o TOTAL muda o app pergunta o que aconteceu. Tirar (abrirTirar) tem
+// três destinos: pagar algo, a conta ou outro investimento.
+// ══════════════════════════════════════════════════════════════════════
+const chaveGrupo = s => normTok(s).replace(/\s+/g, ' ').trim();
+const nomeGrupo = c => String((c && (c.grupo || c.label)) || '').trim();
+const ehBase = c => !!c && chaveGrupo(c.label) === chaveGrupo(nomeGrupo(c));
+// Lugares removidos ficam guardados (o histórico depende deles), fora das listas
+function classesAtivas() { return getInvestClasses().filter(c => !c.oculto || classeHoje(c).valor > 0.004); }
+function gruposInvest(lista) {
+  const por = new Map();
+  (lista || getInvestClasses()).forEach(c => {
+    const k = chaveGrupo(nomeGrupo(c));
+    if (!por.has(k)) por.set(k, { chave: k, nome: nomeGrupo(c), classes: [], base: null });
+    const g = por.get(k);
+    g.classes.push(c);
+    if (!g.base && ehBase(c)) { g.base = c; g.nome = c.label; }
+  });
+  return [...por.values()];
+}
+const grupoDe = c => gruposInvest().find(g => g.classes.includes(c)) || { chave: '', nome: nomeGrupo(c), classes: [c], base: null };
+function nomeLugar(c) { return ehBase(c) ? (c.onde || 'Sem lugar definido') : c.label + (c.onde ? ` · ${c.onde}` : ''); }
+// Meta ou alvo ligados ao investimento valem para todos os lugares dele
+function lugaresDaMeta(c) {
+  if (!ehBase(c)) return [c];
+  return grupoDe(c).classes.filter(x => x === c || !(db.goals || []).some(g => g.classe === x.id && !g.realizada));
+}
+function mercadoDoAlvo(c, cm) {
+  const v = x => (cm.porClasse[x.id] || { mercado: 0 }).mercado;
+  return ehBase(c) ? grupoDe(c).classes.filter(x => x === c || !(safeNum(x.target, 0) > 0)).reduce((a, x) => a + v(x), 0) : v(c);
+}
+
+// Deixa o valor como está e acerta só o quanto foi aplicado
+function fixarAplicado(c, aplicado, valor) {
+  const at = classeHoje(c), v = valor != null ? valor : at.valor, nova = novaAncoraClasse(c.id, v, v);
+  if (at.cot) { nova.usd = cent2(v / at.cot); nova.cot = at.cot; }
+  nova.aplicado = Math.max(0, cent2(aplicado));
+  definirAncoraClasse(c, nova);
+  definirMarketClasse(c, null);
+}
+function lancarHoje(it) {
+  const h = new Date(), key = getKey(h.getFullYear(), h.getMonth());
+  ensureYear(h.getFullYear());
+  const novo = { id: agoraTs(), type: 'eventual', date: todayISO(), ...it };
+  (db.events[key] = db.events[key] || []).push(novo);
+  return novo;
+}
+// Só troca de lugar: não é gasto, aporte nem resgate. O rendimento acumulado vai junto.
+function moverValor(de, para, v) {
+  const a = classeHoje(de), b = classeHoje(para), val = cent2(v), conta = getContas()[0].id, met = formaInvestimento();
+  if (!(val > 0)) return;
+  lancarHoje({ desc: `Movido para ${rotuloClasse(para)}`.slice(0, 80), value: -val, cat: '', method: met, investClass: de.id, conta, mov: 1 });
+  lancarHoje({ desc: `Veio de ${rotuloClasse(de)}`.slice(0, 80), value: val, cat: '', method: met, investClass: para.id, conta, mov: 1 });
+  if (a.aplicado < val - 0.005) { fixarAplicado(de, 0); fixarAplicado(para, b.aplicado + a.aplicado, b.valor + val); }
+  // resgates antigos maiores que o saldo "engoliriam" o dinheiro que chega
+  else if (Math.abs(classeHoje(para).valor - b.valor - val) > 0.02) fixarAplicado(para, b.aplicado + val, b.valor + val);
+}
+// Volta para a conta (é resgate, não é entrada)
+function resgatarPara(de, v, desc, conta) {
+  const a = classeHoje(de), val = cent2(v);
+  lancarHoje({ desc: desc.slice(0, 80), value: -val, cat: '', method: formaInvestimento(), investClass: de.id, ...(conta ? { conta } : {}) });
+  if (a.aplicado < val - 0.005) fixarAplicado(de, 0);
+}
+// Para o Desfazer: devolve investimentos, lançamentos do mês e "pago" ao que eram
+function fotoInvest() {
+  const h = new Date(), key = getKey(h.getFullYear(), h.getMonth());
+  const f = JSON.stringify({ c: db.investClasses, e: db.events[key] || null, p: db.paidStatus || null, d: db.aDevolver || null });
+  return () => {
+    const x = JSON.parse(f);
+    db.investClasses = x.c;
+    if (x.e) db.events[key] = x.e; else delete db.events[key];
+    if (x.p) db.paidStatus = x.p; else delete db.paidStatus;
+    if (x.d) db.aDevolver = x.d; else delete db.aDevolver;
+    depoisDeInvest();
+  };
+}
+function depoisDeInvest() {
+  saveDB();
+  rebuildInvestClassDropdowns();
+  renderAll();
+  if (document.getElementById('investimentos')?.classList.contains('active')) renderInvest();
+  if (document.getElementById('metas')?.classList.contains('active') && typeof renderGoals === 'function') renderGoals();
+}
+
+(function () {
+  const $ = id => document.getElementById(id);
+  const esc = escapeHtml;
+  const pct1 = v => v.toLocaleString('pt-BR', { maximumFractionDigits: 1 }) + '%';
+  const ler = s => (String(s).trim() ? parseMoneyBR(s) : 0);
+
+  // ── LISTA: um bloco por investimento, com os lugares dentro ───────────
+  let verVazios = false;
+  window.lgVerVazios = () => { verVazios = !verVazios; renderInvest(); };
+  function blocoGrupo(g, cm, prov) {
+    const p = c => cm.porClasse[c.id] || { aplicado: 0, mercado: 0 };
+    const tot = g.classes.reduce((a, c) => a + p(c).mercado, 0), apl = g.classes.reduce((a, c) => a + p(c).aplicado, 0), rend = tot - apl;
+    const ref = g.base || g.classes[0], id = jsArg(ref.id), reserva = g.classes.some(c => c.reserve);
+    const meta = (db.goals || []).find(m => !m.realizada && g.classes.some(c => c.id === m.classe)), mi = meta ? metaInfo(meta) : null;
+    const dev = g.classes.reduce((a, c) => a + aDevolverNaClasse(c.id), 0), alvo = safeNum(ref.target, 0);
+    const pv = g.classes.reduce((a, c) => a + (prov.porClasse[c.id] || 0), 0);
+    const lugares = g.classes.filter(c => p(c).mercado > 0.004).sort((a, b) => ehBase(a) - ehBase(b) || p(b).mercado - p(a).mercado);
+    const h = new Date();
+    const sub = [cm.mercado > 0 ? `${pct1(tot / cm.mercado * 100)} da carteira${alvo > 0 ? ` (alvo ${pct1(alvo)})` : ''}` : '',
+      Math.abs(rend) >= 0.005 ? `${rend > 0 ? 'rendeu' : 'perdeu'} <span class="${rend > 0 ? 'pos' : 'neg'}">${fmt(Math.abs(rend))}</span>` : '',
+      pv > 0 ? `proventos em 12 meses ${fmt(pv)}` : ''].filter(Boolean).join(' · ');
+    const extra = [reserva ? coberturaReserva(tot, h.getFullYear(), h.getMonth()).texto : '', mi ? `Meta ${esc(meta.name)}: ${Math.round(mi.pct)}%` : '', dev > 0.004 ? `${fmt(dev)} talvez tenha que devolver` : ''].filter(Boolean);
+    const so = lugares.length === 1 && ehBase(lugares[0]) && !lugares[0].onde;
+    const linhas = so ? (mi ? '' : `<button type="button" class="lg-lugar" onclick="abrirLugares(${id})"><span>Sem lugar definido</span><b class="lg-dizer">dizer onde está ›</b></button>`)
+      : lugares.map(c => `<button type="button" class="lg-lugar" onclick="abrirLugares(${jsArg(c.id)})"><span>${esc(nomeLugar(c))}</span><b>${p(c).usd != null ? `<small>${fmtUSD(p(c).usd)}</small> ` : ''}${fmt(p(c).mercado)}</b></button>`).join('');
+    const maior = lugares.filter(c => !ehBase(c))[0], guardarEm = lugares.length ? (lugares.some(c => c === g.base) || !maior ? ref : maior) : ref;
+    return `<div class="lg-grupo">
+      <div class="iv-cl-top lg-topo"><span class="method-row-dot" style="background:${safeColor(ref.color)}"></span><span class="lg-nome">${esc(g.nome)}</span><b class="lg-tot">${fmt(tot)}</b></div>
+      ${sub ? `<div class="lg-sub">${sub}</div>` : ''}${extra.map(x => `<div class="lg-sub">${x}</div>`).join('')}
+      ${linhas}
+      <div class="lg-acoes"><button type="button" class="btn primary" onclick="ivGuardar(${jsArg(guardarEm.id)})">Guardar</button>${tot > 0.004 ? `<button type="button" class="btn" onclick="abrirTirar({ de: ${jsArg((lugares[0] || ref).id)} })">Tirar</button>` : ''}<button type="button" class="btn" onclick="abrirLugares(${id})">Editar</button></div></div>`;
+  }
+  window.invGruposHTML = function (cm) {
+    cm = cm || getCarteiraMercado();
+    const prov = getProventos(12), tem = g => g.classes.reduce((a, c) => a + ((cm.porClasse[c.id] || {}).mercado || 0), 0);
+    const grupos = gruposInvest(classesAtivas()).map(g => ({ g, v: tem(g) })).sort((a, b) => b.v - a.v);
+    const vivos = grupos.filter(x => x.v > 0.004 || x.g.classes.some(c => c.reserve || (db.goals || []).some(m => m.classe === c.id && !m.realizada))), vazios = grupos.filter(x => !vivos.includes(x));
+    const somaAlvo = getInvestClasses().reduce((a, c) => a + safeNum(c.target, 0), 0);
+    return `${vivos.map(x => blocoGrupo(x.g, cm, prov)).join('') || '<p class="iv-dica">Nada guardado ainda.</p>'}
+      ${vazios.length ? `<button type="button" class="link-btn" style="margin-top:10px" onclick="lgVerVazios()">${verVazios ? 'Esconder' : 'Ver'} ${vazios.length} sem saldo</button>${verVazios ? vazios.map(x => blocoGrupo(x.g, cm, prov)).join('') : ''}` : ''}
+      ${prov.total > 0 ? `<p class="iv-dica" style="margin:10px 0 0">Proventos nos últimos 12 meses: <strong>${fmt(prov.total)}</strong> (isentos ${fmt(prov.isento)} · tributáveis ${fmt(prov.tributavel)}).</p>` : ''}
+      ${somaAlvo > 0 && Math.abs(somaAlvo - 100) >= 0.5 ? `<p class="iv-dica" style="margin-top:8px">A soma dos alvos está em ${pct1(somaAlvo)} — o ideal é 100%.</p>` : ''}
+      <div class="iv-rodape"><button type="button" class="btn" onclick="openInvestClassModal()">+ Novo investimento</button><button type="button" class="btn" onclick="openAlvoModal()">Alocação-alvo</button></div>`;
+  };
+
+  // ── EDITAR: todos os lugares de um investimento numa tela ─────────────
+  let ed = null;
+  const emReal = r => (Number.isFinite(r.v) ? r.v : 0) * (r.cot || 1);
+  const valTxt = v => fmtInput(cent2(v));
+  // Linha do que ainda não tem lugar: some quando tudo foi distribuído
+  const restoDe = () => ed.linhas.find(r => r.base && !r.nome.trim());
+  const novas = () => ed.linhas.filter(r => !r.c && !r.base);
+  function abrirLugares(id) {
+    const c = getInvestClass(id);
+    if (!c) return;
+    const g = grupoDe(c), ativos = new Set(classesAtivas());
+    const linha = x => { const h = classeHoje(x), us = h.usd != null; return { c: x, base: x === g.base, nome: x === g.base ? (x.onde || '') : x.label, v0: us ? h.usd : h.valor, v: us ? h.usd : h.valor, cot: us ? h.cot : 0 }; };
+    const linhas = g.classes.filter(x => x !== g.base && ativos.has(x)).map(linha).sort((a, b) => emReal(b) - emReal(a));
+    const modelo = g.base || g.classes[0], cotM = ehDolar(modelo) ? (classeHoje(modelo).cot || 0) : 0;
+    linhas.push(g.base ? linha(g.base) : { c: null, base: true, nome: '', v0: 0, v: 0, cot: cotM });
+    ed = { g, modelo, cotM, linhas, saiu: [], tipo: null, total0: linhas.reduce((a, r) => a + emReal(r), 0) };
+    const rb = restoDe();
+    ed.bolo = rb ? rb.v : 0;
+    modal.show(g.nome, `
+      <div class="lg-ed-topo"><span>Total hoje</span><b id="lgTotal"></b></div>
+      <p class="lg-dica">Quanto tem em cada lugar, como aparece no banco${cotM ? ', em dólar' : ''}.</p>
+      <div id="lgLinhas"></div>
+      <button type="button" class="btn lg-add" onclick="lgAdd()">+ Adicionar lugar</button>
+      <div id="lgPergunta" aria-live="polite"></div>
+      <details class="lg-mais"><summary>Mais opções</summary>
+        <button type="button" class="link-btn" onclick="modal.close(); setTimeout(() => openInvestClassModal(${jsArg(modelo.id)}), 200)">Mudar nome, cor ou moeda</button>
+        <button type="button" class="link-btn" style="color:var(--neg)" onclick="lgExcluir()">Excluir investimento</button></details>`, { confirmLabel: 'Salvar', onConfirm: salvarLugares });
+    desenhar();
+  }
+  function desenhar() {
+    $('lgLinhas').innerHTML = ed.linhas.map((r, i) => `<div class="lg-ed" data-i="${i}">
+      <input class="lg-n" maxlength="40" aria-label="Nome do lugar" placeholder="${r.base ? 'Onde está?' : 'Ex.: CDB Inter'}" value="${esc(r.nome)}">
+      <input class="lg-v" type="text" inputmode="decimal" aria-label="Quanto tem neste lugar${r.cot ? ', em dólar' : ''}" placeholder="0,00" value="${r.v == null ? '' : esc(valTxt(r.v))}">
+      ${r.base ? '<span class="lg-x"></span>' : `<button type="button" class="lg-x" aria-label="Remover ${esc(r.nome || 'lugar')}" onclick="lgTirarLinha(${i})">×</button>`}</div>`).join('');
+    $('lgLinhas').querySelectorAll('.lg-ed').forEach(el => {
+      const r = ed.linhas[Number(el.dataset.i)], n = el.querySelector('.lg-n'), v = el.querySelector('.lg-v');
+      n.addEventListener('input', () => { const era = restoDe() === r; r.nome = n.value; if (!era && restoDe() === r) ed.bolo = (r.v || 0) + novas().reduce((a, x) => a + (x.v || 0), 0); calcular(); });
+      v.addEventListener('input', () => {
+        r.v = ler(v.value);
+        if (restoDe() === r) ed.bolo = (Number.isFinite(r.v) ? r.v : 0) + novas().reduce((a, x) => a + (x.v || 0), 0);
+        calcular(r);
+      });
+    });
+    calcular();
+  }
+  // Um lugar novo tira do que estava sem lugar; o que passar disso aumenta o total
+  function calcular(mexendo) {
+    const r = restoDe();
+    if (r && r !== mexendo) {
+      r.v = Math.max(0, cent2(ed.bolo - novas().reduce((a, x) => a + (Number.isFinite(x.v) ? x.v : 0), 0)));
+      const el = $('lgLinhas').querySelector(`[data-i="${ed.linhas.indexOf(r)}"]`);
+      el.querySelector('.lg-v').value = valTxt(r.v);
+      el.style.display = r.v > 0.004 || ed.linhas.length === 1 ? '' : 'none';
+    }
+    const total = ed.linhas.reduce((a, x) => a + emReal(x), 0), dif = cent2(total - ed.total0);
+    $('lgTotal').textContent = fmt(total);
+    const p = $('lgPergunta');
+    if (Math.abs(dif) < 0.01) { ed.tipo = null; ed.dif = 0; p.innerHTML = ''; return; }
+    if (Math.sign(dif) !== Math.sign(ed.dif || 0)) ed.tipo = null;
+    ed.dif = dif;
+    const subiu = ed.linhas.filter(x => x.c && x.v > x.v0 + 0.004), caiu = ed.linhas.filter(x => x.c && x.v < x.v0 - 0.004).length + ed.saiu.filter(x => x.v0 > 0.004).length;
+    const ja = dif > 0 && (!subiu.length || ed.total0 < 0.005), contas = getContas();
+    const ops = dif > 0 ? [...(ja ? [] : [['rendeu', 'Rendeu', 'Conta como rendimento. A conta não muda.']]), ['guardei', 'Guardei agora', 'Sai da sua conta para cá. Não é gasto.'], ['faltava', ja ? 'Já estava lá' : 'Estava errado', 'Só corrige o app. Não mexe na conta nem conta como rendimento.']]
+      : [['rendeu', 'Perdeu valor', 'Conta como perda do investimento.'], ...(caiu === 1 && !subiu.length && !novas().length ? [['tirei', 'Tirei dinheiro', 'Ao salvar, você diz para onde foi.']] : []), ['faltava', 'Estava errado', 'Só corrige o app. Não mexe na conta.']];
+    if (ed.tipo && !ops.some(o => o[0] === ed.tipo)) ed.tipo = null;
+    const at = ops.find(o => o[0] === ed.tipo);
+    p.innerHTML = `<div class="lg-q"><strong>${fmt(Math.abs(dif))} a ${dif > 0 ? 'mais' : 'menos'}.</strong> O que aconteceu?</div>
+      <div class="lg-seg">${ops.map(o => `<button type="button" aria-pressed="${ed.tipo === o[0]}" onclick="lgTipo('${o[0]}')">${o[1]}</button>`).join('')}</div>
+      ${at ? `<p class="lg-dica">${at[2]}</p>` : ''}
+      ${ed.tipo === 'guardei' && contas.length > 1 ? `<div class="input-group"><label for="lgConta">Saiu de qual conta</label><select id="lgConta" onchange="lgContaSel(this.value)">${contas.map(c => `<option value="${esc(c.id)}"${c.id === ed.conta ? ' selected' : ''}>${esc(c.nome)}</option>`).join('')}</select></div>` : ''}`;
+  }
+  window.lgTipo = t => { ed.tipo = t; calcular(); };
+  window.lgContaSel = v => { ed.conta = v; };
+  window.lgAdd = () => {
+    const r = restoDe(), v = r ? r.v : null;
+    ed.linhas.splice(ed.linhas.length - 1, 0, { c: null, base: false, nome: '', v0: 0, v: v > 0.004 ? v : null, cot: ed.cotM });
+    desenhar();
+    const ns = $('lgLinhas').querySelectorAll('.lg-n'), el = ns[ns.length - 2];
+    if (el) el.focus();
+  };
+  window.lgTirarLinha = i => {
+    const r = ed.linhas[i];
+    if (r.c && (db.goals || []).some(g => g.classe === r.c.id && !g.realizada)) return toast('Este lugar é a caixinha de uma meta. Mude a meta primeiro.', 'warn', 4000);
+    if (r.c && r.v > 0.004) {
+      if (!restoDe()) return toast('Passe o valor para outro lugar antes de remover', 'warn', 3500);
+      if ((r.cot || 0) !== (restoDe().cot || 0)) return toast('Este lugar está em outra moeda. Tire o dinheiro antes de remover.', 'warn', 4000);
+      ed.bolo += r.v;
+    }
+    ed.linhas.splice(i, 1);
+    if (r.c) ed.saiu.push(r);
+    desenhar();
+  };
+  window.lgExcluir = () => {
+    const vivos = ed.linhas.filter(r => r.c && !r.base);
+    if (vivos.length && ed.g.base) return toast('Remova os lugares primeiro; depois exclua o investimento.', 'info', 4000);
+    const id = ed.modelo.id;
+    modal.close();
+    setTimeout(() => deleteInvestClass(id), 200);
+  };
+  function novaClasse(nome, extra) {
+    const b = normTok(`${extra.grupo ? extra.grupo + '-' : ''}${nome}`).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'lugar';
+    let id = b, i = 2;
+    while (getInvestClasses().some(c => c.id === id) || id === 'withdrawals') id = `${b}-${i++}`;
+    const c = { id, label: nome, color: ed.modelo.color, reserve: !!ed.modelo.reserve, ...(ehDolar(ed.modelo) ? { moeda: 'USD' } : {}), ...extra };
+    db.investClasses.push(c);
+    return c;
+  }
+  function salvarLugares() {
+    const { g } = ed, erro = t => { toast(t, 'error', 3500); return false; }, vistos = new Set();
+    for (const r of ed.linhas) {
+      r.nome = r.nome.trim();
+      if (r.v == null) r.v = 0;
+      if (!Number.isFinite(r.v) || r.v < 0) return erro(`Confira o valor${r.nome ? ` de ${r.nome}` : ''}, ex.: 1.234,56`);
+      if (!r.nome) { if (r.base) continue; return erro('Dê um nome ao lugar novo'); }
+      const k = chaveGrupo(r.nome);
+      if (k === g.chave) return erro('O lugar precisa de um nome diferente do investimento');
+      if (vistos.has(k)) return erro(`Há dois lugares chamados ${r.nome}`);
+      vistos.add(k);
+    }
+    if (Math.abs(ed.dif || 0) >= 0.01 && !ed.tipo) return erro('Escolha o que aconteceu com a diferença');
+    const voltar = fotoInvest(), tipo = ed.tipo, conta = ed.conta || getContas()[0].id, alvos = [];
+    // 1. nomes e lugares novos
+    for (const r of ed.linhas) {
+      if (r.base) {
+        if (!r.c && !(r.v > 0.004) && !r.nome) continue;
+        if (!r.c) r.c = novaClasse(g.nome, {});
+        if (r.nome) r.c.onde = r.nome; else delete r.c.onde;
+      } else if (r.c) r.c.label = r.nome;
+      else {
+        const velho = g.classes.find(c => c.oculto && chaveGrupo(c.label) === chaveGrupo(r.nome) && ehDolar(c) === ehDolar(ed.modelo));
+        r.c = velho || novaClasse(r.nome, { grupo: g.nome });
+      }
+      delete r.c.oculto;
+      alvos.push({ c: r.c, v: r.v });
+    }
+    ed.saiu.forEach(r => alvos.push({ c: r.c, v: 0, saiu: true }));
+    // 2. o que só trocou de lugar
+    const falta = a => { const h = classeHoje(a.c); return h.cot ? (a.v - h.usd) * h.cot : a.v - h.valor; };
+    const dif = alvos.map(a => ({ a, d: Math.round(falta(a) * 100) }));
+    dif.filter(x => x.d < 0).forEach(de => dif.filter(x => x.d > 0).forEach(pa => {
+      const v = Math.min(-de.d, pa.d);
+      if (v > 0) { moverValor(de.a.c, pa.a.c, v / 100); de.d += v; pa.d -= v; }
+    }));
+    // 3. o que mudou de verdade, do jeito que a pessoa disse
+    let tirou = null;
+    if (tipo) alvos.forEach(a => {
+      const h = classeHoje(a.c), tem = h.cot ? h.usd : h.valor, d = a.v - tem;
+      if (Math.abs(d) < (h.cot ? 0.02 : 0.005)) return;
+      if (d > 0 && tipo === 'guardei') lancarHoje({ desc: `Guardado em ${rotuloClasse(a.c)}`.slice(0, 80), value: cent2(d * (h.cot || 1)), cat: '', method: formaInvestimento(), investClass: a.c.id, conta });
+      else if (d < 0 && tipo === 'tirei') tirou = { de: a.c.id, valor: cent2(-d * (h.cot || 1)) };
+      else informarValorClasse(a.c, a.v, tem < 0.005 ? 'guardado' : tipo === 'rendeu' ? 'rendimento' : 'acerto');
+    });
+    // 4. lugares removidos saem das listas; o histórico fica
+    ed.saiu.forEach(r => {
+      if (tirou && tirou.de === r.c.id) return;
+      const dest = (alvos.find(a => ehBase(a.c)) || alvos.find(a => !a.saiu) || {}).c;
+      if (dest) aDevolverLista().forEach(x => { if (x.classe === r.c.id && !x.resolvido) x.classe = dest.id; });
+      if (!investClassUsage(r.c.id) && !pontosDaClasse(r.c).length) db.investClasses = getInvestClasses().filter(c => c !== r.c);
+      else r.c.oculto = 1;
+    });
+    depoisDeInvest();
+    if (tirou) setTimeout(() => abrirTirar(tirou), 250);
+    else fxDesfazer(`${g.nome} salvo`, voltar);
+  }
+  window.abrirLugares = abrirLugares;
+
+  // ── TIRAR: pagar algo, voltar para a conta ou ir para outro investimento ─
+  let ti = null;
+  // O que já está no app para pagar neste mês (o gasto não entra de novo)
+  function contasParaPagar() {
+    const h = new Date(), y = h.getFullYear(), m = h.getMonth(), out = [];
+    patrimonioDetalhe(y, m).faturas.forEach(f => out.push({ nome: `Fatura ${methodLabel(f.metodo)}`, valor: cent2(f.valor), conta: f.conta || contaDoMetodo(f.metodo) }));
+    const k = compromissosDoMes(y, m);
+    k.fixosItens.concat(k.parcItens).filter(i => methodKind(normalizeMethod(i.method)) === 'instant' && !getPaidStatus(i.id, y, m))
+      .forEach(i => out.push({ nome: i.desc, valor: i.value, conta: contaValida(i.conta) && i.conta ? i.conta : contaDoMetodo(i.method), pago: i.id }));
+    return out;
+  }
+  // Lugares agrupados pelo investimento (o nome do lugar cabe inteiro no celular)
+  function opcoesLugar(lista, sel, extra) {
+    const op = (c, nome) => `<option value="${esc(c.id)}"${c.id === sel ? ' selected' : ''}>${esc(nome)}${extra ? extra(c) : ''}</option>`;
+    return gruposInvest(lista).map(g => g.classes.length === 1 && ehBase(g.classes[0]) ? op(g.classes[0], g.nome) : `<optgroup label="${esc(g.nome)}">${g.classes.map(c => op(c, nomeLugar(c))).join('')}</optgroup>`).join('');
+  }
+  function abrirTirar(pre) {
+    pre = pre || {};
+    const lista = classesAtivas().map(c => ({ c, v: classeHoje(c).valor })).filter(x => x.v > 0.004);
+    if (!lista.length) return toast('Não há dinheiro guardado nos investimentos', 'info');
+    if (!lista.some(x => x.c.id === pre.de)) pre.de = (lista.filter(x => x.c.reserve).sort((a, b) => b.v - a.v)[0] || lista[0]).c.id;
+    const contas = getContas(), metodos = getMethods().filter(m => m.kind !== 'invest'), inst = metodos.find(m => m.kind === 'instant') || metodos[0];
+    ti = { destino: pre.destino || 'pagar', contas: contasParaPagar(), lista };
+    const cats = (db.categories || []).map(c => `<option value="${esc(c.name)}">${esc(c.name)}</option>`).join('');
+    modal.show('Tirar dinheiro', `
+      <div class="input-group"><label for="tiDe">De onde</label><select id="tiDe">${opcoesLugar(lista.map(x => x.c), pre.de, c => ` (${fmt(lista.find(x => x.c === c).v)})`)}</select></div>
+      <div class="input-group"><label for="tiValor">Quanto (R$)</label><input id="tiValor" type="text" inputmode="decimal" placeholder="0,00" value="${pre.valor > 0 ? esc(fmtInput(pre.valor)) : ''}"></div>
+      <div class="lg-rot" id="tiRot">Para onde vai</div>
+      <div class="lg-seg" id="tiSeg" role="group" aria-labelledby="tiRot">${[['pagar', 'Pagar algo'], ['conta', 'Minha conta'], ['outro', 'Outro investimento']].map(o => `<button type="button" data-d="${o[0]}" onclick="tiDestino('${o[0]}')">${o[1]}</button>`).join('')}</div>
+      <div data-p="pagar">
+        ${ti.contas.length ? `<div class="input-group"><label for="tiConta">O que vai pagar</label><select id="tiConta"><option value="">Um gasto novo</option>${ti.contas.map((x, i) => `<option value="${i}">${esc(x.nome)} (${fmt(x.valor)})</option>`).join('')}</select></div>` : ''}
+        <div id="tiNovo"><div class="input-group"><label for="tiDesc">Descrição</label><input id="tiDesc" maxlength="60" placeholder="Ex.: conserto do carro" value="${esc(pre.desc || '')}"></div>
+          <div class="pl-2"><div class="input-group"><label for="tiCat">Categoria</label><select id="tiCat"><option value="">Escolha…</option>${cats}</select></div>
+          <div class="input-group"><label for="tiMet">Pagou com</label><select id="tiMet">${metodos.map(m => `<option value="${esc(m.id)}"${inst && m.id === inst.id ? ' selected' : ''}>${esc(m.label)}</option>`).join('')}</select></div></div></div>
+        <label id="tiPagoL" class="lg-check"><input type="checkbox" id="tiPago" checked> Marcar como paga</label>
+      </div>
+      <div data-p="conta">${contas.length > 1 ? `<div class="input-group"><label for="tiPara">Qual conta</label><select id="tiPara">${contas.map(c => `<option value="${esc(c.id)}">${esc(c.nome)}</option>`).join('')}</select></div>` : ''}</div>
+      <div data-p="outro"><div class="input-group"><label for="tiInv">Qual investimento</label><select id="tiInv"></select></div></div>
+      <div id="tiInfo" class="lg-info" aria-live="polite"></div>`, { confirmLabel: 'Registrar', onConfirm: salvarTirar });
+    const cat = $('tiCat'); let escolheu = false;
+    const sugerir = () => { if (escolheu) return; const s = $('tiDesc').value.trim() && autoCategorize($('tiDesc').value); cat.value = (db.categories || []).some(c => c.name === s) ? s : ''; };
+    cat.addEventListener('change', () => { escolheu = true; });
+    $('tiDesc').addEventListener('input', () => { sugerir(); info(); });
+    sugerir();
+    if ($('tiConta')) {
+      if (pre.conta != null && ti.contas[pre.conta]) $('tiConta').value = String(pre.conta);
+      $('tiConta').addEventListener('change', () => { const x = ti.contas[$('tiConta').value]; if (x && !(readMoney('tiValor') > 0)) $('tiValor').value = fmtInput(Math.min(x.valor, saldoDe())); telas(); });
+      const x = ti.contas[$('tiConta').value]; if (x && !(pre.valor > 0)) $('tiValor').value = fmtInput(Math.min(x.valor, saldoDe()));
+    }
+    const destinos = () => {
+      const de = $('tiDe').value, era = $('tiInv').value || pre.para;
+      $('tiInv').innerHTML = opcoesLugar(classesAtivas().filter(c => c.id !== de), era);
+    };
+    $('tiDe').addEventListener('change', () => { destinos(); info(); });
+    $('tiValor').addEventListener('input', info);
+    ['tiMet', 'tiPara', 'tiInv'].forEach(i => $(i) && $(i).addEventListener('change', info));
+    destinos();
+    telas();
+  }
+  const saldoDe = () => (ti.lista.find(x => x.c.id === $('tiDe').value) || { v: 0 }).v;
+  const contaEscolhida = () => ($('tiConta') && $('tiConta').value !== '' ? ti.contas[$('tiConta').value] : null);
+  window.tiDestino = d => { ti.destino = d; telas(); };
+  function telas() {
+    document.querySelectorAll('#tiSeg button').forEach(b => b.setAttribute('aria-pressed', b.dataset.d === ti.destino));
+    document.querySelectorAll('#modalBox [data-p]').forEach(p => { p.style.display = p.dataset.p === ti.destino ? '' : 'none'; });
+    const x = contaEscolhida();
+    $('tiNovo').style.display = x ? 'none' : '';
+    $('tiPagoL').style.display = x && x.pago != null ? '' : 'none';
+    info();
+  }
+  function info() {
+    const v = readMoney('tiValor'), de = getInvestClass($('tiDe').value), tem = saldoDe(), el = $('tiInfo'), nomeC = id => getContas().length > 1 ? (getConta(id) || getContas()[0]).nome : 'a conta', naC = id => getContas().length > 1 ? `na conta ${nomeC(id)}` : 'na conta';
+    if (!(v > 0)) { el.innerHTML = ''; return; }
+    if (v > tem + 0.005) { el.innerHTML = `<span class="neg">${esc(rotuloClasse(de))} tem ${fmt(tem)}.</span>`; return; }
+    const x = contaEscolhida(), para = getInvestClass($('tiInv').value), linhas = [];
+    if (ti.destino === 'pagar' && x) linhas.push(`${fmt(v)} vão para ${esc(nomeC(x.conta))}. ${esc(x.nome)} já está no app, então o gasto não entra de novo.`, v < x.valor - 0.005 ? `Faltam ${fmt(x.valor - v)} para pagar tudo.` : '');
+    else if (ti.destino === 'pagar') linhas.push(methodKind($('tiMet').value) === 'credit' ? `O gasto entra na fatura, e os ${fmt(v)} ficam ${esc(naC(contaDoMetodo($('tiMet').value)))} até lá.` : `O gasto de ${fmt(v)} entra no mês, e o dinheiro vem daqui: o saldo da conta não muda.`);
+    else if (ti.destino === 'conta') linhas.push(`${fmt(v)} voltam para a conta. Não é entrada nem gasto, só fica livre para usar.`);
+    else linhas.push('Só muda de lugar: conta, gastos e patrimônio ficam iguais.');
+    if (de.reserve && !(ti.destino === 'outro' && para && para.reserve)) {
+      const h = new Date(), resta = getCarteiraMercado().reserva - v, cob = coberturaReserva(resta, h.getFullYear(), h.getMonth());
+      linhas.push(`A reserva fica com ${fmt(Math.max(0, resta))}${cob.meses ? ` e cobre ${cob.meses.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} ${Math.round(cob.meses * 10) / 10 < 2 ? 'mês' : 'meses'} de gastos` : ''}.`);
+    } else linhas.push(`${esc(rotuloClasse(de))} fica com ${fmt(Math.max(0, tem - v))}.`);
+    el.innerHTML = linhas.filter(Boolean).map(t => `<div>${t}</div>`).join('');
+  }
+  function salvarTirar() {
+    const erro = t => { toast(t, 'error', 3500); return false; }, v = cent2(readMoney('tiValor')), de = getInvestClass($('tiDe').value), tem = saldoDe();
+    if (!de || !(v > 0)) return erro('Digite quanto, ex.: 1.234,56');
+    if (v > tem + 0.005) return erro(`${rotuloClasse(de)} tem ${fmt(tem)}`);
+    const x = contaEscolhida(), origem = rotuloClasse(de), h = new Date();
+    let msg, feito;
+    if (ti.destino === 'outro') {
+      const para = getInvestClass($('tiInv').value);
+      if (!para) return erro('Crie outro investimento para mover o dinheiro');
+      feito = () => moverValor(de, para, v);
+      msg = `${fmt(v)} foram para ${rotuloClasse(para)}`;
+    } else if (ti.destino === 'conta') {
+      const conta = $('tiPara') ? $('tiPara').value : getContas()[0].id;
+      feito = () => resgatarPara(de, v, `Resgate · ${origem}`, conta);
+      msg = `${fmt(v)} voltaram para a conta`;
+    } else if (x) {
+      const pagar = x.pago != null && $('tiPago').checked;
+      feito = () => {
+        resgatarPara(de, v, `Resgate · ${origem} para ${x.nome}`, x.conta);
+        if (pagar) { db.paidStatus = db.paidStatus || {}; db.paidStatus[`${x.pago}-${h.getFullYear()}-${h.getMonth()}`] = true; }
+      };
+      msg = `${fmt(v)} separados para ${x.nome}`;
+    } else {
+      const desc = $('tiDesc').value.trim(), cat = $('tiCat').value, met = $('tiMet').value;
+      if (!desc) return erro('Diga o que vai pagar');
+      if (!cat) return erro('Escolha a categoria');
+      feito = () => {
+        resgatarPara(de, v, `Resgate · ${origem} para ${desc}`, contaDoMetodo(met));
+        lancarHoje({ desc, cat, value: v, method: met });
+      };
+      msg = `${desc}: ${fmt(v)} pagos com ${origem}`;
+    }
+    const voltar = fotoInvest();
+    feito();
+    depoisDeInvest();
+    fxDesfazer(msg, voltar);
+  }
+  window.abrirTirar = abrirTirar;
+
+  // Os botões antigos levam às telas novas
+  corrigirValorClasse = window.corrigirValorClasse = abrirLugares;
+  moverEntreClasses = window.moverEntreClasses = id => abrirTirar({ de: id, destino: 'outro' });
+  tirarDaMeta = window.tirarDaMeta = id => {
+    const c = classeDaMeta(db.goals.find(x => x.id === id));
+    if (!c) return;
+    const l = lugaresDaMeta(c).map(x => ({ x, v: classeHoje(x).valor })).sort((a, b) => b.v - a.v)[0];
+    if (!(l.v > 0.004)) return toast('Esta meta ainda não tem dinheiro guardado', 'info');
+    abrirTirar({ de: l.x.id, destino: 'conta' });
+  };
+
+  // ── "tirei 500 da reserva para pagar o mecânico" ──────────────────────
+  const VERBOS = /\b(tirei|tirar|tire|retirei|retirar|saquei|sacar|resgatei|resgatar|usei|usar|peguei|pegar|passei|passar|movi|mover|transferi|transferir|mudei|mudar|migrei|migrar|realoquei|realocar|gastei|paguei|pagar)\b/;
+  function lerRetirada(texto) {
+    const n = ' ' + normTok(texto).replace(/[?!;:()]+/g, ' ').replace(/[.,](?=\s|$)/g, ' ').replace(/\s+/g, ' ').trim() + ' ';
+    if (!VERBOS.test(n) || /^ (quanto|quantos|quantas|qual|quais|quando|como|posso|devo|sera|vale|ja|me avise|avise|da pra) /.test(n)) return null;
+    const rx = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const nomes = [];
+    classesAtivas().forEach(c => {
+      const g = chaveGrupo(nomeGrupo(c)), add = (t, peso) => { t = chaveGrupo(t || ''); if (t.length >= 3) nomes.push({ t, c, peso }); };
+      add(c.label, 2); if (c.onde) add(c.onde, 3);
+      if (!ehBase(c)) { add(g, 1); add(`${g} ${c.label}`, 4); }
+      if (c.reserve) { add('reserva de emergencia', 1); add('reserva', 1); }
+    });
+    const saldo = c => classeHoje(c).valor;
+    const acha = preps => {
+      const l = nomes.map(x => { const m = new RegExp(` (?:${preps})(?: (?:dinheiro|minha|meu|a|o|da|do|de|na|no))* ${rx(x.t)} `).exec(n); return m ? { ...x, i: m.index, txt: m[0] } : null; }).filter(Boolean);
+      return l.sort((a, b) => b.t.length - a.t.length || b.peso - a.peso || saldo(b.c) - saldo(a.c))[0] || null;
+    };
+    const de = acha('da|do|de|das|dos|com|usando');
+    if (!de) return null;
+    const para = acha('para|pra|pro|na|no|em');
+    const mv = /(?:r\$ ?)?\b(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)(?: ?(mil|k)\b)?(?: reais)?/.exec(n.replace(de.txt, ' ' + '#'.repeat(de.txt.length - 2) + ' '));
+    const valor = mv ? cent2(parseMoneyBR(mv[1]) * (mv[2] ? 1000 : 1)) : null;
+    const r = { de: de.c.id, valor: valor > 0 ? valor : null };
+    if (para && para.c !== de.c) return { ...r, destino: 'outro', para: para.c.id };
+    let d = n.replace(de.txt, ' ');
+    if (mv) d = d.replace(mv[0], ' ');
+    d = d.replace(new RegExp(VERBOS.source, 'g'), ' ').replace(/\b(hoje|eu|dinheiro|reais|r\$)(?= )/g, ' ').replace(/\s+/g, ' ').trim();
+    const CON = /^(para|pra|pro|no|na|o|a|os|as|um|uma|de|do|da|com|em|e|que|minha|meu|comprar)\b ?/;
+    while (CON.test(d)) d = d.replace(CON, '');
+    d = d.replace(/ (para|pra|pro|no|na|o|a|de|do|da|com|em|e)$/, '').trim();
+    if (!d || /^(conta|minha conta|conta corrente)\b/.test(d)) return { ...r, destino: 'conta' };
+    // já está no app? a fatura, ou um fixo com esse nome
+    const lst = contasParaPagar(), i = lst.findIndex(x => /^fatura|^cartao/.test(d) ? /^Fatura/.test(x.nome) : chaveGrupo(x.nome) === d);
+    if (i >= 0) return { ...r, destino: 'pagar', conta: i };
+    // a descrição como a pessoa escreveu, com os acentos
+    const orig = String(texto).replace(/\s+/g, ' '), p = normTok(orig).indexOf(d);
+    const desc = p >= 0 && normTok(orig).length === orig.length ? orig.slice(p, p + d.length) : d;
+    return { ...r, destino: 'pagar', desc: (desc.charAt(0).toUpperCase() + desc.slice(1)).slice(0, 60) };
+  }
+  window.lerRetirada = lerRetirada;
+  function fraseRetirada(r) {
+    const quanto = r.valor ? `<strong>${fmt(r.valor)}</strong>` : 'dinheiro', de = `<strong>${esc(rotuloClasse(getInvestClass(r.de)))}</strong>`, x = r.conta != null ? contasParaPagar()[r.conta] : null;
+    return r.destino === 'outro' ? `Mover ${quanto} de ${de} para <strong>${esc(rotuloClasse(getInvestClass(r.para)))}</strong>`
+      : r.destino === 'conta' ? `Tirar ${quanto} de ${de} e devolver para a conta` : `Tirar ${quanto} de ${de} para pagar <strong>${esc(x ? x.nome : r.desc)}</strong>`;
+  }
+  const pq = window.processQuestion;
+  if (typeof pq === 'function') processQuestion = window.processQuestion = function (t) {
+    let r = null;
+    try { r = lerRetirada(t); } catch (e) { console.warn('[v108 assistente]', e); }
+    if (!r) return pq.apply(this, arguments);
+    return `${fraseRetirada(r)}?<br><span class="chat-acoes"><button type="button" class="chat-btn" onclick="abrirTirar(${jsArg(r)})">Conferir e registrar</button></span>`;
+  };
+  // Campo de texto do +: em vez de virar gasto comum, leva para a tela de tirar
+  const qt = window.qaAplicarTexto;
+  if (typeof qt === 'function') qaAplicarTexto = window.qaAplicarTexto = function () {
+    const r = qt.apply(this, arguments), el = $('qaTexto'), res = $('qaTextoResumo');
+    window._qaRetirada = null;
+    try {
+      const x = el && el.value.trim() ? lerRetirada(el.value) : null;
+      if (x && res) { window._qaRetirada = x; res.innerHTML = `Entendi: ${fraseRetirada(x)} <button type="button" class="link-btn" onclick="qaIrTirar()">Continuar ›</button>`; }
+    } catch (e) { console.warn('[v108 texto]', e); }
+    return r;
+  };
+  window.qaIrTirar = () => { const x = window._qaRetirada; window._qaRetirada = null; closeQuickAdd(); if (x) setTimeout(() => abrirTirar(x), 200); };
+  const sq = window.submitQuickAdd;
+  if (typeof sq === 'function') submitQuickAdd = window.submitQuickAdd = function () {
+    if (window._qaRetirada && $('qaTexto') && $('qaTexto').value.trim()) return window.qaIrTirar();
+    return sq.apply(this, arguments);
+  };
+})();
+</script>
+<style id="v108-lugares">
+.lg-grupo { padding: 14px 0; }
+.lg-grupo + .lg-grupo { border-top: 1px solid var(--border-soft); }
+.lg-topo { display: flex; align-items: center; gap: 10px; }
+.lg-nome { flex: 1; min-width: 0; font-weight: 600; font-size: 1rem; line-height: 1.25; overflow-wrap: anywhere; }
+.lg-tot { font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.lg-sub { font-size: .8rem; color: var(--text-muted); line-height: 1.45; margin-top: 4px; }
+.lg-lugar { display: flex; justify-content: space-between; align-items: center; gap: 12px; width: 100%; min-height: 44px; padding: 8px 0; border: 0; border-bottom: 1px solid var(--border-soft); background: transparent; color: var(--text); font: inherit; font-size: .92rem; text-align: left; cursor: pointer; }
+.lg-sub + .lg-lugar, .lg-topo + .lg-lugar { margin-top: 6px; }
+.lg-lugar > span { min-width: 0; overflow-wrap: anywhere; }
+.lg-lugar b { font-weight: 500; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.lg-lugar b small { color: var(--text-muted); font-weight: 400; }
+.lg-lugar .lg-dizer { color: var(--ouro, var(--primary)); font-size: .86rem; }
+.lg-acoes { display: flex; gap: 8px; margin-top: 12px; }
+.lg-acoes .btn { flex: 1 1 0; min-width: 0; width: auto !important; min-height: 44px; padding: 8px 6px; }
+#investClassesList .lg-acoes { max-width: 420px; }
+.lg-ed-topo { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; font-size: .92rem; color: var(--text-muted); }
+.lg-ed-topo b { font-size: 1.5rem; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
+.lg-dica { margin: 6px 0 10px; font-size: .82rem; color: var(--text-muted); line-height: 1.45; }
+.lg-ed { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 108px) 28px; gap: 8px; align-items: center; margin-bottom: 8px; }
+.lg-ed input { width: 100%; min-width: 0; margin: 0; padding-left: 12px; padding-right: 12px; }
+.lg-ed .lg-v { text-align: right; font-variant-numeric: tabular-nums; }
+.lg-x { width: 28px; height: 44px; padding: 0; border: 0; background: transparent; color: var(--text-muted); font-size: 1.3rem; line-height: 1; cursor: pointer; }
+.lg-add { width: 100%; min-height: 44px; }
+.lg-q { margin: 16px 0 8px; font-size: .92rem; }
+.lg-rot { margin: 4px 0 8px; font-size: .86rem; color: var(--text-muted); font-weight: 500; }
+.lg-seg { display: flex; gap: 6px; margin-bottom: 14px; }
+.lg-q + .lg-seg { margin-bottom: 0; }
+.lg-seg button { flex: 1 1 0; min-width: 0; min-height: 44px; padding: 6px 4px; border: 1px solid var(--border); border-radius: 12px; background: transparent; color: var(--text); font: 500 .84rem/1.2 inherit; font-family: inherit; cursor: pointer; }
+.lg-seg button[aria-pressed="true"] { background: var(--primary); border-color: var(--primary); color: var(--on-primary, #fff); }
+.lg-mais { margin-top: 16px; font-size: .88rem; }
+.lg-mais summary { cursor: pointer; color: var(--text-muted); min-height: 32px; }
+.lg-mais .link-btn { display: block; min-height: 36px; }
+.lg-check { display: flex; align-items: center; gap: 10px; min-height: 36px; font-size: .9rem; cursor: pointer; }
+.lg-check input { width: auto; margin: 0; }
+.lg-info { margin-top: 8px; font-size: .86rem; line-height: 1.5; color: var(--text-muted); }
+.lg-info > div + div { margin-top: 4px; }
 </style>
 </body>
 </html>
