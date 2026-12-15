@@ -6205,7 +6205,7 @@ if (document.readyState === 'loading') {
 
 <script>
 // ── [17] Versão visível ─────────────────────────────────────────────────
-const APP_VERSION = 'v104';
+const APP_VERSION = 'v105';
 // Data fixa do release (antes era new Date() — mostrava sempre "hoje",
 // o que não informa nada). Atualize junto com APP_VERSION a cada release.
 const APP_BUILD_DATE = '2026-09-24';
@@ -6924,6 +6924,7 @@ function sanitizeData(data) {
         if (lst.length) c.marketAnteriores = lst; else delete c.marketAnteriores;
       }
       if (c.moeda != null && c.moeda !== 'USD') delete c.moeda;   // v104: investimento em dólar
+      ['grupo', 'onde'].forEach(k => { if (c[k] != null) { const v = String(c[k]).trim().slice(0, k === 'grupo' ? 40 : 60); if (v) c[k] = v; else delete c[k]; } });   // v105
       if (c.target != null) { const t = safeNum(c.target, NaN); if (t > 0 && t <= 100) c.target = t; else delete c.target; }
       const saneiaAncoraClasse = a => {   // v87/v88
         const ok = obj(a) && Number.isFinite(a.value) && a.value >= 0 && typeof a.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(a.date);
@@ -6969,6 +6970,7 @@ function sanitizeData(data) {
     if (it.investType != null && !['fixa', 'variavel'].includes(it.investType)) delete it.investType;
     if (it.provento != null && !['isento', 'tributavel'].includes(it.provento)) delete it.provento;
     if (it.conta != null && !isSafeId(it.conta)) delete it.conta;
+    if (it.mov != null && it.mov !== 1) delete it.mov;   // v105: mudança de um investimento para outro
     if (it._imp != null && !(typeof it._imp === 'string' && it._imp.length <= 120)) delete it._imp;   // v74
     // Início/fim de recorrentes e parcelamentos: sempre inteiros
     ['startYear', 'startMonth'].forEach(f => {
@@ -8416,6 +8418,35 @@ function corrigirValorClasse(id) {
   });
 }
 window.corrigirValorClasse = corrigirValorClasse;
+// v105 · mover dinheiro de um investimento para outro (resgate + aporte no mesmo dia, na
+// mesma conta): não é gasto nem guardado, a conta não muda e o patrimônio também não.
+function moverEntreClasses(id) {
+  const de = getInvestClass(id), outras = getInvestClasses().filter(c => c.id !== id);
+  if (!de) return;
+  if (!outras.length) return toast('Crie outro investimento para mover o dinheiro', 'info');
+  const tem = classeHoje(de).valor;
+  if (!(tem > 0.004)) return toast(`${de.label} está sem saldo`, 'info');
+  modal.show(`Mover de ${de.label}`, `
+    <p class="muted" style="margin:0 0 12px;font-size:.88rem">Para dividir o dinheiro entre investimentos ou trocar de aplicação. Não conta como gasto nem como guardado, e o patrimônio não muda.</p>
+    <div class="input-group"><label for="mvPara">Para</label><select id="mvPara">${outras.map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(rotuloClasse(c))}</option>`).join('')}</select></div>
+    <div class="input-group"><label for="mvValor">Quanto (tem ${fmt(tem)})</label><input id="mvValor" type="text" inputmode="decimal" value="${escapeHtml(fmtInput(tem))}"></div>`, {
+    confirmLabel: 'Mover',
+    onConfirm: () => {
+      const v = readMoney('mvValor'), para = getInvestClass(document.getElementById('mvPara').value);
+      if (!para || !(v > 0)) { toast('Valor inválido', 'error'); return false; }
+      if (v > tem + 0.005) { toast(`${de.label} tem ${fmt(tem)}`, 'error'); return false; }
+      const h = new Date(), key = getKey(h.getFullYear(), h.getMonth()), date = todayISO(), conta = getContas()[0].id, val = Math.round(v * 100) / 100, t0 = agoraTs();
+      ensureYear(h.getFullYear());
+      (db.events[key] = db.events[key] || []).push(
+        { id: t0, desc: `Movido para ${para.label}`.slice(0, 80), value: -val, cat: '', method: formaInvestimento(), type: 'eventual', date, investClass: de.id, conta, mov: 1 },
+        { id: agoraTs(), desc: `Veio de ${de.label}`.slice(0, 80), value: val, cat: '', method: formaInvestimento(), type: 'eventual', date, investClass: para.id, conta, mov: 1 });
+      saveDB();
+      renderAll();
+      toast(`${fmt(val)} movidos para ${para.label}`, 'success');
+    }
+  });
+}
+window.moverEntreClasses = moverEntreClasses;
 window.buscarCambioAgora = buscarCambioAgora;
 
 // Quanto cada classe vale no fim de (y, m)
@@ -8461,14 +8492,19 @@ const diaNoMes = (it, y, m) => { const s = isoDay(it && it.date); return s ? Mat
 function faturasEmAberto(y, m, ateDia) {
   const t = y * 12 + m, dia = ateDia != null ? ateDia : new Date(y, m + 1, 0).getDate(), por = {};
   comprasCreditoComFatura(t - 3, t).forEach(c => {
-    if (c.y * 12 + c.m === t && c.dia > dia) return;   // ainda vai acontecer
     const dv = Math.min(c.venc, new Date(Math.floor(c.tv / 12), c.tv % 12 + 1, 0).getDate());
     if (c.tv < t || (c.tv === t && dv <= dia)) return;   // já paga
     const k = c.metodo + '|' + c.tv;
-    const f = por[k] || (por[k] = { metodo: c.metodo, tv: c.tv, dia: dv, conta: contaDoMetodo(c.metodo), valor: 0 });
-    f.valor += c.it.value;
+    const f = por[k] || (por[k] = { metodo: c.metodo, tv: c.tv, tf: c.tf, dia: dv, conta: contaDoMetodo(c.metodo), valor: 0, previsto: 0 });
+    if (c.y * 12 + c.m === t && c.dia > dia) f.previsto += c.it.value;   // v105: ainda vai acontecer, mas cai nesta fatura
+    else f.valor += c.it.value;
   });
   return Object.values(por).filter(f => Math.abs(f.valor) >= 0.005).sort((a, b) => a.tv - b.tv || a.dia - b.dia);
+}
+// v105 · texto de uma fatura em aberto — o mesmo na Início e em Gastos
+function subFatura(f) {
+  const dt = datasFatura(f.metodo, f.tf != null ? f.tf : f.tv - 1);
+  return f.previsto > 0.004 ? `até hoje · fecha${dt.fecha ? ` ${dt.fecha}` : ''} com ${fmt(f.valor + f.previsto)} · vence ${venceFatura(f)}` : `vence ${venceFatura(f)}`;
 }
 // Calculado agora, dos lançamentos
 function patrimonioVivo(y, m) {
@@ -9450,11 +9486,11 @@ function investFlowsMonth(y, m) {
   else if (w && typeof w === 'object') Object.keys(w).forEach(id => add(retirada, id, w[id] || 0));
   const lancados = getMonthData(y, m).aportes || [];
   // v90: lançamento negativo (Tirar da meta) é resgate, não aporte
-  lancados.forEach(it => { if (it.value >= 0) add(aporte, it.investClass, it.value); else add(retirada, it.investClass, -it.value); });
+  lancados.forEach(it => { if (it.mov === 1) return; if (it.value >= 0) add(aporte, it.investClass, it.value); else add(retirada, it.investClass, -it.value); });   // v105: mudança de lugar não é aporte nem resgate
   const soma = o => Object.values(o).reduce((a, b) => a + b, 0);
   const aportes = soma(aporte), retiradas = soma(retirada);
   return { aporte, retirada, lancados, aportes, retiradas, liquido: aportes - retiradas,
-           lancadoTotal: lancados.filter(i => i.value > 0).reduce((a, b) => a + b.value, 0) };
+           lancadoTotal: lancados.filter(i => i.value > 0 && i.mov !== 1).reduce((a, b) => a + b.value, 0) };
 }
 
 function renderInvest() {
@@ -9659,11 +9695,12 @@ function renderInvestClasses(cart) {
     <div class="method-row">
       <span class="method-row-dot" style="background:${escapeHtml(c.color)}"></span>
       <div class="method-row-main">
-        <div class="method-row-name">${escapeHtml(c.label)}${c.reserve ? '<span class="aporte-tag">reserva de emergência</span>' : ''}</div>
-        <div class="method-row-meta">${fmt(cart.porClasse[c.id] || 0)} aplicados${c.ancora && c.ancora.date ? ` · conferido em ${c.ancora.date.split('-').reverse().join('/')}` : safeNum(c.opening, 0) > 0 ? ` · inclui ${fmt(c.opening)} de saldo inicial` : ''}${(db.goals || []).some(g => g.classe === c.id) ? ' · 🎯 caixinha de meta' : ''}</div>
+        <div class="method-row-name">${escapeHtml(rotuloClasse(c))}${c.reserve ? '<span class="aporte-tag">reserva de emergência</span>' : ''}</div>
+        <div class="method-row-meta">${c.onde ? escapeHtml(c.onde) + ' · ' : ''}${fmt(cart.porClasse[c.id] || 0)} aplicados${c.ancora && c.ancora.date ? ` · conferido em ${c.ancora.date.split('-').reverse().join('/')}` : safeNum(c.opening, 0) > 0 ? ` · inclui ${fmt(c.opening)} de saldo inicial` : ''}${(db.goals || []).some(g => g.classe === c.id) ? ' · 🎯 caixinha de meta' : ''}</div>
       </div>
       <div class="method-row-actions">
         <button class="btn-icon" title="Corrigir o valor de hoje" onclick="corrigirValorClasse(${jsArg(c.id)})">R$</button>
+        <button class="btn-icon" title="Mover para outro investimento" onclick="moverEntreClasses(${jsArg(c.id)})">⇄</button>
         <button class="btn-icon" title="Editar" onclick="openInvestClassModal(${jsArg(c.id)})">✎</button>
         <button class="btn-icon" title="Excluir" onclick="deleteInvestClass(${jsArg(c.id)})">✕</button>
       </div>
@@ -9681,6 +9718,12 @@ function openInvestClassModal(id) {
     <div class="input-group"${atual && !(safeNum(atual.opening, 0) > 0) ? ' style="display:none"' : ''}><label>${atual ? 'Já tinha aplicado antes de usar o app (saldo inicial)' : 'Quanto já tem nela hoje (opcional)'}</label>
       <input id="icOpening" type="text" inputmode="decimal" placeholder="0,00" value="${atual && safeNum(atual.opening, 0) > 0 ? escapeHtml(fmtInput(atual.opening)) : ''}">
       <small class="muted" style="display:block;margin-top:4px;font-size:0.75rem">Entra no patrimônio, mas não conta como aporte de nenhum mês — não sai da sua conta nem mexe no resultado do mês.</small></div>
+    <div class="input-group"><label for="icGrupo">Grupo (opcional)</label>
+      <input id="icGrupo" list="icGrupos" maxlength="40" placeholder="Ex.: Reserva de emergência, Renda fixa" value="${atual && atual.grupo ? escapeHtml(atual.grupo) : ''}">
+      <datalist id="icGrupos">${[...new Set(['Reserva de emergência', 'Renda fixa', 'Renda variável', 'Exterior', 'Cripto', 'Previdência'].concat(getInvestClasses().map(c => c.grupo).filter(Boolean)))].map(g => `<option value="${escapeHtml(g)}">`).join('')}</datalist>
+      <small class="muted" style="display:block;margin-top:4px;font-size:0.75rem">Investimentos do mesmo grupo aparecem juntos, com o total do grupo.</small></div>
+    <div class="input-group"><label for="icOnde">Onde está o dinheiro (opcional)</label>
+      <input id="icOnde" maxlength="60" placeholder="Ex.: Inter · CDB liquidez diária" value="${atual && atual.onde ? escapeHtml(atual.onde) : ''}"></div>
     <div class="input-group"><label for="icMoeda">Moeda</label><select id="icMoeda"><option value="">Real (R$)</option><option value="USD" ${atual && atual.moeda === 'USD' ? 'selected' : ''}>Dólar (US$)</option></select>
       <small class="muted" style="display:block;margin-top:4px;font-size:0.75rem">Em dólar: você guarda em reais (o que sai da conta), o app converte pela cotação do dia e informa o valor em US$.</small></div>
     <label style="display:flex;gap:10px;align-items:flex-start;font-size:0.9rem;cursor:pointer;margin-top:4px">
@@ -9697,12 +9740,15 @@ function openInvestClassModal(id) {
       const color = document.getElementById('icColor').value;
       const reserve = document.getElementById('icReserve').checked;
       const moeda = document.getElementById('icMoeda').value === 'USD' ? 'USD' : null;
+      const grupo = document.getElementById('icGrupo').value.trim().slice(0, 40), onde = document.getElementById('icOnde').value.trim().slice(0, 60);
       const openingRaw = document.getElementById('icOpening').value.trim();
       const opening = openingRaw ? parseMoneyBR(openingRaw) : 0;
       if (!Number.isFinite(opening) || opening < 0) { toast('Saldo inicial inválido, ex.: 12.000,00', 'error'); return false; }
       if (atual) {
         atual.label = label; atual.color = color; atual.reserve = reserve;
         if (moeda) atual.moeda = moeda; else delete atual.moeda;
+        if (grupo) atual.grupo = grupo; else delete atual.grupo;
+        if (onde) atual.onde = onde; else delete atual.onde;
         if (opening > 0) { if (!(safeNum(atual.opening, 0) > 0)) atual.openingDate = todayISO(); atual.opening = opening; }
         else { delete atual.opening; delete atual.openingDate; }
       } else {
@@ -9710,7 +9756,7 @@ function openInvestClassModal(id) {
           .replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'classe';
         let novo = base, i = 2;
         while (getInvestClasses().some(c => c.id === novo) || novo === 'withdrawals') novo = `${base}-${i++}`;
-        const nova = { id: novo, label, color, reserve, ...(moeda ? { moeda } : {}) };
+        const nova = { id: novo, label, color, reserve, ...(moeda ? { moeda } : {}), ...(grupo ? { grupo } : {}), ...(onde ? { onde } : {}) };
         db.investClasses.push(nova);
         if (opening > 0) somarJaGuardado(nova, opening);   // v90: ponto de partida hoje (em dólar, o valor digitado é em reais)
       }
@@ -9782,9 +9828,11 @@ async function deleteInvestClass(id) {
 }
 
 // Selects de classe (formulário Adicionar e Adicionar rápido).
+// v105: nome com o grupo ("Reserva de emergência · CDB Inter")
+function rotuloClasse(c) { return c ? (c.grupo && c.grupo !== c.label ? `${c.grupo} · ${c.label}` : c.label) : ''; }
 function rebuildInvestClassDropdowns() {
   const lista = getInvestClasses();
-  const opts = lista.map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.label)}</option>`).join('');
+  const opts = lista.map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(rotuloClasse(c))}</option>`).join('');
   ['outInvestType', 'qaInvestClass', 'qaProvClasse', 'inProvClasse'].forEach(id => {
     const sel = document.getElementById(id);
     if (!sel) return;
@@ -12507,7 +12555,7 @@ function renderProfitability() {
       provC > 0 ? `proventos 12m ${fmt(provC)}` : ''
     ].filter(Boolean).join(' · ');
     return `<tr>
-      <td><span class="method-row-dot" style="background:${safeColor(c.color)}"></span>${escapeHtml(c.label)}<div class="cart-sub">${p.usd != null ? fmtUSD(p.usd) + ' · ' : ''}${sub}</div></td>
+      <td><span class="method-row-dot" style="background:${safeColor(c.color)}"></span>${escapeHtml(rotuloClasse(c))}<div class="cart-sub">${c.onde ? escapeHtml(c.onde) + ' · ' : ''}${p.usd != null ? fmtUSD(p.usd) + ' · ' : ''}${sub}</div></td>
       <td class="table-num">${fmt(p.aplicado)}</td>
       <td class="table-num">${fmt(p.mercado)}</td>
       <td class="table-num ${rCls(r)}">${p.informado ? sinal(r) + (p.aplicado > 0 ? `<div class="cart-sub">${(r >= 0 ? '+' : '−') + pctFmt(Math.abs(r / p.aplicado * 100))}</div>` : '') : '—'}</td>
@@ -13000,6 +13048,7 @@ function renderHomeExtras() {
       <div class="value ${lv.neg ? 'neg' : 'pos'}">${lv.valor}<span class="spend-suffix">${lv.sufixo}</span></div>
     </div>
     ${renderMoneyPanel(cur)}
+    ${typeof planejarHTMLdesk === 'function' ? planejarHTMLdesk() : ''}
   `;
 }
 
@@ -13114,7 +13163,7 @@ function renderMoneyPanel(cur) {
           cart.reserva > 0 && gastoMedio > 0
             ? `<div class="money-prog"><span style="width:${reservaProg * 100}%;background:${corReserva}"></span></div>` : '') : ''}
       ${linha('var(--accent)', 'Investimentos', cart.investimentos, investSub)}
-      ${det.faturas.map(f => linha('var(--neg)', `Fatura ${escapeHtml(methodLabel(f.metodo))}`, -f.valor, `Compras já feitas · vence ${venceFatura(f)}`)).join('')}
+      ${det.faturas.map(f => linha('var(--neg)', `Fatura ${escapeHtml(methodLabel(f.metodo))}`, -f.valor, subFatura(f))).join('')}
       ${Math.abs(det.agendado) >= 0.005 ? linha('var(--text-muted)', 'Aporte com data futura', -det.agendado, 'Já aparece no investimento, mas ainda não saiu da conta') : ''}
       ${devolver > 0 ? linha('var(--text-muted)', 'Talvez tenha que devolver', -devolver,
           `${typeof ondeDevolver === 'function' ? ondeDevolver(currentYear, currentMonth) : 'Está na conta'}, mas não entra no patrimônio · <button type="button" class="link-btn" onclick="abrirConferirSaldos()">resolver</button>`) : ''}
@@ -15853,7 +15902,8 @@ function ansAjuda() {
     '<em>como vou fechar o mês?</em> · <em>quanto economizei?</em> · <em>minha reserva cobre quantos meses?</em>',
     '<em>quanto gastei hoje / esta semana / com delivery?</em> · <em>maiores gastos</em>',
     'Para lançar: <em>gastei 32 no ifood</em> · <em>recebi 3.200 de salário</em>',
-    'Para vigiar: <em>me avise se delivery passar de 300</em>'
+    'Para vigiar: <em>me avise se delivery passar de 300</em>',
+    'Para planejar: <em>posso comprar um PS5 de 4.960 em 10x?</em> · <em>quanto custa manter um carro de 70 mil?</em> · <em>planejar uma viagem</em>'
   ])}`;
 }
 // "maiores gastos", "com o que mais gasto" (do mês citado ou do atual)
@@ -17530,7 +17580,7 @@ window.desfazerRealizada = desfazerRealizada;
     const linha = x => {
       const { c, p, meta } = x, id = jsArg(c.id), r = p.mercado - p.aplicado;
       const peso = cm.mercado > 0 ? p.mercado / cm.mercado * 100 : 0, alvo = safeNum(c.target, 0);
-      const sub = [p.usd != null ? fmtUSD(p.usd) : '', `${pct1(peso)} da carteira`, alvo > 0 ? `alvo ${pct1(alvo)}` : '', p.informado && Math.abs(r) >= 0.005 ? `<span class="${r >= 0 ? 'pos' : 'neg'}">${sinal(r)}</span>` : ''].filter(Boolean).join(' · ');
+      const sub = [c.onde ? escapeHtml(c.onde) : '', p.usd != null ? fmtUSD(p.usd) : '', `${pct1(peso)} da carteira`, alvo > 0 ? `alvo ${pct1(alvo)}` : '', p.informado && Math.abs(r) >= 0.005 ? `<span class="${r >= 0 ? 'pos' : 'neg'}">${sinal(r)}</span>` : ''].filter(Boolean).join(' · ');
       const mi = meta && typeof metaInfo === 'function' ? metaInfo(meta) : null;
       const dvC = typeof aDevolverNaClasse === 'function' ? aDevolverNaClasse(c.id) : 0;   // v91
       const tags = (c.reserve ? '<span class="iv-tag">reserva</span>' : '') + (mi ? `<span class="iv-tag meta">🎯 ${Math.round(mi.pct)}%</span>` : '') + (dvC > 0.004 ? '<span class="iv-tag dev">talvez devolva</span>' : '');
@@ -17546,7 +17596,7 @@ window.desfazerRealizada = desfazerRealizada;
         if (mi) partes.push(`Meta <strong>${escapeHtml(meta.name)}</strong>: ${escapeHtml(mi.frase)}`);
         if (dvC > 0.004) partes.push(`Talvez tenha que devolver: <strong>${fmt(dvC)}</strong> — está aqui, mas fica fora do seu patrimônio.`);
         det = `<div class="iv-det" onclick="event.stopPropagation()">${partes.join('<br>')}
-          <div class="iv-acoes"><button type="button" class="btn primary" onclick="ivGuardar(${id})">Guardar</button><button type="button" class="btn" onclick="corrigirValorClasse(${id})">Corrigir valor</button><button type="button" class="btn" onclick="openInvestClassModal(${id})">Editar</button><button type="button" class="btn" onclick="deleteInvestClass(${id})">Excluir</button></div></div>`;
+          <div class="iv-acoes"><button type="button" class="btn primary" onclick="ivGuardar(${id})">Guardar</button><button type="button" class="btn" onclick="corrigirValorClasse(${id})">Corrigir valor</button><button type="button" class="btn" onclick="moverEntreClasses(${id})">Mover</button><button type="button" class="btn" onclick="openInvestClassModal(${id})">Editar</button><button type="button" class="btn" onclick="deleteInvestClass(${id})">Excluir</button></div></div>`;
       }
       return `<div class="iv-cl" role="button" tabindex="0" onclick="ivAbrirClasse(${id})" onkeydown="if(event.key==='Enter') ivAbrirClasse(${id})">
         <div class="iv-cl-top"><span class="method-row-dot" style="background:${safeColor(c.color)}"></span><span class="iv-cl-nome">${escapeHtml(c.label)}</span>${tags}<span class="iv-cl-val">${fmt(p.mercado)}</span></div>
@@ -17555,7 +17605,15 @@ window.desfazerRealizada = desfazerRealizada;
     const prv = prov.total > 0 ? `<p class="iv-dica" style="margin:10px 0 0">Proventos nos últimos 12 meses: <strong>${fmt(prov.total)}</strong> (isentos ${fmt(prov.isento)} · tributáveis ${fmt(prov.tributavel)}).</p>` : '';
     return `<h2>Onde está o seu dinheiro</h2>
       ${barra ? `<div class="iv-barra">${barra}</div>` : ''}
-      ${vivas.map(linha).join('') || '<p class="iv-dica">Nada aplicado ainda.</p>'}
+      ${(() => {   // v105: por grupo, com o total de cada um
+        if (!vivas.length) return '<p class="iv-dica">Nada aplicado ainda.</p>';
+        const grupos = {};
+        vivas.forEach(x => { const g = x.c.grupo || ''; (grupos[g] = grupos[g] || []).push(x); });
+        const nomes = Object.keys(grupos).filter(Boolean).sort((a, b) => grupos[b].reduce((s, x) => s + x.p.mercado, 0) - grupos[a].reduce((s, x) => s + x.p.mercado, 0));
+        return nomes.map(g => { const tot = grupos[g].reduce((s, x) => s + x.p.mercado, 0);
+          return `<div class="iv-grupo"><span>${escapeHtml(g)}</span><b>${fmt(tot)}<small>${pct1(tot / base * 100)}</small></b></div>${grupos[g].map(linha).join('')}`; }).join('')
+          + (grupos[''] ? (nomes.length ? '<div class="iv-grupo"><span>Sem grupo</span></div>' : '') + grupos[''].map(linha).join('') : '');
+      })()}
       ${zeradas.length ? `<button type="button" class="link-btn" style="margin-top:6px" onclick="ivVerZeradas()">${verZeradas ? 'Esconder' : 'Ver'} ${zeradas.length} classe${zeradas.length === 1 ? '' : 's'} sem saldo</button>${verZeradas ? zeradas.map(linha).join('') : ''}` : ''}
       ${prv}
       ${somaAlvo > 0 && Math.abs(somaAlvo - 100) >= 0.5 ? `<p class="iv-dica" style="margin-top:8px">A soma dos alvos está em ${pct1(somaAlvo)} — o ideal é 100%.</p>` : ''}
@@ -18792,15 +18850,17 @@ button.ios-mini { cursor: pointer; }
       const cob = c.reserve ? coberturaReserva(v, Y, M) : null;
       const sub = c.reserve ? (cob.meses ? `reserva · cobre ${cob.meses.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} meses` : 'reserva de emergência') : ((pt => pt ? `informado em ${pt.date.split('-').reverse().slice(0, 2).join('/')}` : 'investimento')(pontoDaClasse(c, Y * 12 + M)));
       const usd = det.carteira.dolares && det.carteira.dolares[c.id];   // v104
-      return linha(av(c.label, c.color), esc(c.label), usd != null ? `${fmtUSD(usd)} · ${sub}` : sub, fmt(v), null, "navTo('investimentos')");
+      const sub2 = [c.onde ? esc(c.onde) : '', usd != null ? fmtUSD(usd) : '', sub].filter(Boolean).join(' · ');   // v105
+      return linha(av(c.label, c.color), esc(rotuloClasse(c)), sub2, fmt(v), null, "navTo('investimentos')");
     }).join('');
     const linhaDev = dev > 0 ? linha(av('↩', '#8E8E93'), 'Talvez tenha que devolver', typeof ondeDevolver === 'function' ? ondeDevolver(Y, M) : '', '−' + fmt(dev), null, 'abrirConferirSaldos()') : '';
     const graf = linha(`<span class="ios-av" style="--c:var(--text-muted)"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round"><path d="M5 20V12"/><path d="M12 20V5"/><path d="M19 20v-9"/></svg></span>`, 'Ver gráficos', 'Por conta e evolução do patrimônio', null, null, "iosGraficos()");
-    const linhasFat = det.faturas.map(f => linha(av(methodLabel(f.metodo), '#8E8E93'), `Fatura ${esc(methodLabel(f.metodo))}`, `vence ${venceFatura(f)}`, '−' + fmt(f.valor), null, "navTo('gastos')")).join('')
+    const linhasFat = det.faturas.map(f => linha(av(methodLabel(f.metodo), '#8E8E93'), `Fatura ${esc(methodLabel(f.metodo))}`, subFatura(f), '−' + fmt(f.valor), null, "navTo('gastos')")).join('')
       + (Math.abs(det.agendado) >= 0.005 ? linha(av('→', '#8E8E93'), 'Aporte com data futura', 'ainda não saiu da conta', '−' + fmt(det.agendado), null, "navTo('gastos')") : '');
     let resto = `<div class="ios-sec">Contas</div><div class="ios-lista">${linhasConta}${linhasCl}${linhasFat}${linhaDev}${graf}</div>`;
     const ponte = ponteHTML(Y, M);
     if (ponte) resto += `<div class="ios-sec">O que mudou em ${mes}</div><div class="ios-card">${ponte}</div>`;
+    if (typeof planejarHTMLios === 'function') resto += planejarHTMLios(linha);   // v105: simuladores
 
     // Gastos do mês em rosca
     const porCat = Object.entries(groupByCat(cur.items)).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
@@ -19802,6 +19862,8 @@ button.ios-mini { cursor: pointer; }
 .gs-cartao { flex: 0 0 auto; min-width: 230px; max-width: 280px; background: var(--surface); border-radius: 18px; padding: 12px 14px; border: 0; text-align: left; font: inherit; color: var(--text); cursor: pointer; display: flex; gap: 10px; align-items: flex-start; }
 .gs-cartao.on { box-shadow: inset 0 0 0 2px var(--primary); }
 .gs-cartao > .ios-av { width: 34px; height: 34px; font-size: .8rem; flex: none; display: flex; }
+.gs-prev-link { display: inline !important; color: var(--ouro, var(--primary)) !important; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.gs-prev { margin-bottom: 14px; }
 .gs-cartao b { display: block; font-size: 1.05rem; margin-top: 1px; white-space: nowrap; }
 .gs-cartao > div > span { display: block; font-size: .74rem; color: var(--text-muted); line-height: 1.35; }
 .gs-cartao > div > span.l { font-weight: 600; color: var(--text); font-size: .8rem; }
@@ -19895,18 +19957,33 @@ button.ios-mini { cursor: pointer; }
     }
     return out;
   }
+  let prevAberto = null;   // v105: cartão com a lista do que ainda vai entrar aberta
   function cartoesHTML() {
     const Y = currentYear, M = currentMonth, aberta = comprasCreditoDoMes(Y, M), pagar = faturasPagasEm(Y, M);
     const metodos = getMethods().filter(m => m.kind === 'credit').map(m => m.id);
     const cards = metodos.map(id => {
       const itensA = aberta[id] || [], totA = itensA.reduce((a, i) => a + i.value, 0), pg = pagar.find(f => f.metodo === id);
+      const hojeI = todayISO(), ehAtual = Y * 12 + M === tHojeAbs(), ateHojeA = itensA.filter(i => (isoDay(i.date) || '') <= hojeI).reduce((a, i) => a + i.value, 0);   // v105: igual à Início
       if (!totA && !pg) return '';
       const dt = datasFatura(id, Y * 12 + M), nome = methodLabel(id);
       return `<button type="button" class="gs-cartao${activeMethodFilter === id ? ' on' : ''}" onclick="gsCartao(${jsArg(id)})">${av(nome, (getMethod(id) || {}).color)}
         <div><span class="l">${esc(nome)} · fatura de ${esc(dt.mesVence.toLowerCase())}</span><b>${fmt(totA)}</b>
-        <span>${dt.fecha ? `fecha ${dt.fecha} · ` : ''}vence ${dt.vence}</span>${pg ? `<span>a pagar dia ${pg.dia}: ${fmt(pg.valor)}</span>` : ''}</div></button>`;
+        ${ehAtual && totA - ateHojeA > 0.004 ? `<span>${fmt(ateHojeA)} até hoje · <span class="gs-prev-link" role="button" tabindex="0" onclick="event.stopPropagation(); gsPrevistos(${jsArg(id)})" onkeydown="if(event.key==='Enter'){event.stopPropagation(); gsPrevistos(${jsArg(id)})}">${fmt(totA - ateHojeA)} ainda vão entrar ${prevAberto === id ? '▴' : '▾'}</span></span>` : ''}
+        <span>${dt.fecha ? `fecha ${dt.fecha} · ` : ''}vence ${dt.vence}</span>${pg ? `<span>${ehAtual && pg.dia <= new Date().getDate() ? 'fatura anterior, paga' : 'fatura anterior, a pagar'} dia ${pg.dia}: ${fmt(pg.valor)}</span>` : ''}</div></button>`;
     }).join('');
-    return cards ? `<div class="gs-cartoes">${cards}</div>` : '';
+    // v105: o que ainda vai cair na fatura aberta (toque em "ainda vão entrar")
+    let lista = '';
+    if (prevAberto && Y * 12 + M === tHojeAbs()) {
+      const hojeI = todayISO(), itens = (aberta[prevAberto] || []).filter(i => (isoDay(i.date) || '') > hojeI).sort((a, b) => String(a.date).localeCompare(String(b.date)));
+      const tipo = i => i.type === 'fixo' ? 'fixo' : i.type === 'parc' ? `parcela ${esc(i.detail || '')}` : 'com data futura';
+      if (itens.length) lista = `<div class="ios-sec" style="margin-top:4px">Ainda vão entrar · ${esc(methodLabel(prevAberto))}</div>
+        <div class="ios-lista gs-prev">${itens.map(i => `<div class="ios-row" role="button" tabindex="0" onclick="iosAcoes(${jsArg(i.id)})" onkeydown="if(event.key==='Enter') iosAcoes(${jsArg(i.id)})">${av(i.desc, getCategoryColor(i.cat), methodLabel(i.method))}
+          <div class="ios-row-t"><div class="ios-row-n">${esc(i.desc)}</div><div class="ios-row-s">dia ${Number(isoDay(i.date).slice(8, 10))} · ${tipo(i)}${i.cat ? ` · ${esc(i.cat)}` : ''}</div></div>
+          <div class="ios-row-v neg">−${fmt(i.value)}</div></div>`).join('')}
+          <div class="ios-total"><span>Total</span><span>${fmt(itens.reduce((a, i) => a + i.value, 0))}</span></div></div>`;
+      else prevAberto = null;
+    }
+    return cards ? `<div class="gs-cartoes">${cards}</div>${lista}` : '';
   }
   function render() {
     const el = $('gastosIOS'), pg = $('gastos');
@@ -19952,6 +20029,7 @@ button.ios-mini { cursor: pointer; }
     const f = soEntradas ? 'tudo' : k, b = document.querySelector(`.filterBtn[data-filter="${f}"]`);
     if (b && typeof setFilter === 'function') setFilter(f, b); else { activeFilter = f; renderGastos(); }
   };
+  window.gsPrevistos = id => { prevAberto = prevAberto === id ? null : id; renderGastos(); };
   window.gsCartao = id => { activeMethodFilter = activeMethodFilter === id ? 'all' : id; const s = $('methodFilter'); if (s) s.value = activeMethodFilter; renderGastos(); };
   window.gsLimpar = q => {
     if (q === 'metodo') { activeMethodFilter = 'all'; const s = $('methodFilter'); if (s) s.value = 'all'; }
@@ -20115,6 +20193,9 @@ window.faturaRotulo = function (it, y, m, on, curto) {
 .pt-f { color: var(--text); font-weight: 600; } .pt-f b { font-weight: 700; }
 .pt-n { margin: 8px 0 0; color: var(--text-muted); font-size: .82rem; line-height: 1.45; }
 .cambio-linha { margin: 10px 0 0; font-size: .8rem; }
+.iv-grupo { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin: 14px 0 2px; font-size: .78rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--ouro, var(--text-muted)); }
+.iv-grupo b { color: var(--text); font-size: .86rem; letter-spacing: 0; text-transform: none; white-space: nowrap; }
+.iv-grupo b small { margin-left: 6px; color: var(--text-muted); font-weight: 500; }
 .fm-mes { margin: 0 0 12px; padding: 10px 14px; border-radius: 14px; background: var(--surface-warm); }
 .fm-mes .pt-l { font-size: .86rem; padding: 7px 0; }
 .fm-mes .pt-l > div { flex: none; }
@@ -20178,5 +20259,285 @@ window.faturaRotulo = function (it, y, m, on, curto) {
   };
 })();
 </script>
+<script>
+// ══════════════════════════════════════════════════════════════════════
+// v105 · PLANEJAR — "Posso comprar?", custo de um carro e orçamento de viagem.
+// Tudo calculado aqui, com as mesmas regras do app (livre para gastar, fixos,
+// meta de guardar). A conta do mês que vem: entradas previstas − contas fixas e
+// parcelas − o gasto do dia a dia de costume − a meta de guardar = FOLGA.
+// Estas funções serão as ferramentas da IA quando ela chegar.
+// ══════════════════════════════════════════════════════════════════════
+(function () {
+  const $ = id => document.getElementById(id);
+  const esc = escapeHtml, cent = v => Math.round(v * 100) / 100;
+  const sin = v => (v < -0.004 ? '−' : '') + fmt(Math.abs(v));   // −R$ 200,00
+  const ehConta = i => i.type === 'fixo' || i.type === 'parc';
+  const nomeT = t => monthsFull[t % 12].slice(0, 3).toLowerCase() + (Math.floor(t / 12) !== new Date().getFullYear() ? `/${String(Math.floor(t / 12)).slice(2)}` : '');
+  // Últimos meses completos com movimento (até 3)
+  function mesesBase() {
+    const tH = tHojeAbs(), out = [];
+    for (let t = tH - 1; t >= tH - 12 && out.length < 3; t--) { const d = getMonthData(...ymDe(t)); if (d.entradas > 0 || d.gastos > 0) out.push(d); }
+    return out;
+  }
+  // Gasto do dia a dia de costume (sem fixos e parcelas)
+  function diaADia() {
+    const b = mesesBase();
+    if (b.length) return { valor: b.reduce((a, d) => a + d.items.filter(i => !ehConta(i)).reduce((x, i) => x + i.value, 0), 0) / b.length, meses: b.length };
+    const [y, m] = ymDe(tHojeAbs()), d = getMonthData(y, m), dia = new Date().getDate(), ult = new Date(y, m + 1, 0).getDate();
+    return { valor: d.items.filter(i => !ehConta(i) && diaNoMes(i, y, m) <= dia).reduce((x, i) => x + i.value, 0) / dia * ult, meses: 0 };
+  }
+  function entradasDeCostume() { const b = mesesBase().filter(d => d.entradas > 0); return b.length ? b.reduce((a, d) => a + d.entradas, 0) / b.length : 0; }
+  // Folga do mês absoluto t (atual: o livre de agora menos o dia a dia que ainda deve vir)
+  function folgaDoMes(t, base) {
+    base = base || { dia: diaADia().valor, ent: entradasDeCostume() };
+    const tH = tHojeAbs(), [y, m] = ymDe(t), d = getMonthData(y, m);
+    if (t === tH) {
+      const l = livreParaGastar(y, m), falta = Math.max(0, base.dia - l.avulsos);
+      return { t, entradas: l.entradas, contas: l.contas, variaveis: l.avulsos + falta, guardar: l.guardar, folga: l.livre - falta, estimado: false };
+    }
+    const estimado = !(d.entradas > 0), entradas = estimado ? base.ent : d.entradas;
+    const contas = d.items.filter(ehConta).reduce((a, i) => a + i.value, 0), guardar = metaGuardarDe(entradas);
+    return { t, entradas, contas, variaveis: base.dia, guardar, folga: entradas - contas - base.dia - guardar, estimado };
+  }
+  function folgaMedia(n) { const base = { dia: diaADia().valor, ent: entradasDeCostume() }, tH = tHojeAbs(); let s = 0; for (let k = 1; k <= n; k++) s += folgaDoMes(tH + k, base).folga; return s / n; }
+
+  // Dinheiro em conta de verdade disponível: contas menos as faturas em aberto
+  function emConta() { const p = patrimonioDetalhe(...ymDe(tHojeAbs())); return p.conta - (p.fatura || 0) - (p.devolver || 0); }
+
+  // ── POSSO COMPRAR? ───────────────────────────────────────────────────
+  function simularCompra({ preco, parcelas = 1, parcela }) {
+    const n = Math.max(1, Math.min(48, Math.round(parcelas) || 1)), v = parcela > 0 ? parcela : preco / n, tH = tHojeAbs();
+    const base = { dia: diaADia().valor, ent: entradasDeCostume() };
+    const meses = [];
+    for (let k = 0; k < n; k++) { const f = folgaDoMes(tH + k, base); meses.push({ ...f, parcela: v, depois: f.folga - v }); }
+    const ruins = meses.filter(x => x.depois < -0.004), apertados = meses.filter(x => x.depois >= -0.004 && x.depois < v * 0.25);
+    const total = v * n, juros = parcela > 0 && preco > 0 ? total - preco : 0;
+    const veredito = !ruins.length ? (apertados.length ? 'aperta' : 'cabe') : ruins.length === meses.length ? 'nao' : 'aperta';
+    return { preco, n, parcela: v, total, juros, meses, ruins, apertados, veredito, estimado: meses.some(x => x.estimado), conta: emConta() };
+  }
+  window.simularCompra = simularCompra;
+  function frase(sim) {
+    const quando = l => l.slice(0, 3).map(x => nomeT(x.t)).join(', ') + (l.length > 3 ? ` e mais ${l.length - 3}` : '');
+    const p = sim.n > 1 ? `${sim.n}x de ${fmt(sim.parcela)}` : `À vista (${fmt(sim.parcela)})`;
+    if (sim.veredito === 'nao' && sim.n === 1 && sim.conta >= sim.parcela) return `<strong style="color:var(--warn)">Passa da folga, mas você tem o dinheiro.</strong> São ${fmt(sim.conta)} em conta, já sem as faturas. Pagando à vista, ${fmt(-sim.meses[0].depois)} sairiam do que estava guardado.`;
+    if (sim.veredito === 'cabe') return `<strong class="pos">Cabe.</strong> ${p}: a folga continua positiva em todos os meses, a menor sobra é de ${fmt(Math.min(...sim.meses.map(x => x.depois)))}.`;
+    if (sim.veredito === 'nao') return `<strong class="neg">Não cabe.</strong> ${p} passa da folga ${sim.n > 1 ? 'em todos os meses' : 'deste mês'}. ${sim.n < 12 ? 'Mais parcelas, uma entrada maior ou esperar alguns meses podem ajudar.' : ''}`;
+    return sim.ruins.length ? `<strong style="color:var(--warn)">Aperta.</strong> ${p}: em ${quando(sim.ruins)} a parcela passa da folga.` : `<strong style="color:var(--warn)">Cabe, mas aperta.</strong> ${p}: em ${quando(sim.apertados)} sobra pouco depois da parcela.`;
+  }
+  function tabelaCompra(sim) {
+    const lin = sim.meses.slice(0, 12).map(x => `<div class="pl-l"><span>${nomeT(x.t)}${x.estimado ? '*' : ''}</span><span>${sin(x.folga)}</span><b class="${x.depois < -0.004 ? 'neg' : x.depois < sim.parcela * 0.25 ? 'warn' : 'pos'}">${sin(x.depois)}</b></div>`).join('');
+    return `<div class="pl-tab"><div class="pl-l pl-h"><span>Mês</span><span>Folga hoje</span><span>Depois</span></div>${lin}</div>
+      ${sim.meses.length > 12 ? `<p class="pl-n">Mostrando os 12 primeiros de ${sim.meses.length} meses.</p>` : ''}
+      <p class="pl-n">Folga = entradas previstas − contas fixas e parcelas − o gasto do dia a dia de costume (${fmt(diaADia().valor)}/mês)${db.metaGuardar ? ' − sua meta de guardar' : ''}.${sim.estimado ? ' *Sem entradas cadastradas nesses meses: usei a média dos últimos meses.' : ''}${sim.juros > 0.004 ? ` Parcelado sai ${fmt(sim.juros)} mais caro que à vista.` : ''}</p>`;
+  }
+  function abrirCompra(pre) {
+    pre = pre || {};
+    const metodos = getMethods().filter(m => m.kind !== 'invest'), cred = metodos.find(m => m.kind === 'credit');
+    modal.show('Posso comprar?', `
+      <div class="input-group"><label for="pcDesc">O que é</label><input id="pcDesc" maxlength="60" placeholder="Ex.: PS5 com dois controles" value="${esc(pre.desc || '')}"></div>
+      <div class="pl-2"><div class="input-group"><label for="pcPreco">Preço à vista (R$)</label><input id="pcPreco" type="text" inputmode="decimal" placeholder="0,00" value="${pre.preco ? esc(fmtInput(pre.preco)) : ''}"></div>
+        <div class="input-group"><label for="pcN">Parcelas</label><input id="pcN" type="number" min="1" max="48" value="${pre.parcelas || 1}"></div></div>
+      <div class="input-group"><label for="pcParc">Valor da parcela, se tiver juros (opcional)</label><input id="pcParc" type="text" inputmode="decimal" placeholder="preço ÷ parcelas" value="${pre.parcela ? esc(fmtInput(pre.parcela)) : ''}"></div>
+      <div id="pcOut" class="pl-out"></div>
+      <details class="pl-lanc"><summary>Comprar e lançar no app</summary>
+        <div class="pl-2"><div class="input-group"><label for="pcMet">Pagar com</label><select id="pcMet">${metodos.map(m => `<option value="${esc(m.id)}" ${cred && m.id === cred.id ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</select></div>
+          <div class="input-group"><label for="pcCat">Categoria</label><select id="pcCat">${(db.categories || []).map(c => `<option value="${esc(c.name)}">${esc(c.name)}</option>`).join('')}</select></div></div>
+        <button type="button" class="btn primary" style="width:100%" onclick="plLancarCompra()">Lançar a compra</button></details>`, { showFooter: false });
+    const upd = () => {
+      const preco = parseMoneyBR($('pcPreco').value), n = Number($('pcN').value) || 1, parc = $('pcParc').value.trim() ? parseMoneyBR($('pcParc').value) : null;
+      if (!(preco > 0) && !(parc > 0)) { $('pcOut').innerHTML = '<p class="pl-n">Digite o preço para ver mês a mês se cabe.</p>'; return; }
+      const sim = simularCompra({ preco: preco > 0 ? preco : parc * n, parcelas: n, parcela: parc > 0 ? parc : null });
+      $('pcOut').innerHTML = `<p class="pl-v">${frase(sim)}</p>${tabelaCompra(sim)}`;
+    };
+    ['pcPreco', 'pcN', 'pcParc'].forEach(id => $(id).addEventListener('input', upd));
+    // categoria sugerida pelo nome, até a pessoa escolher outra
+    let escolheu = false; $('pcCat').addEventListener('change', () => { escolheu = true; });
+    const cat = () => { if (escolheu) return; const c = $('pcDesc').value.trim() && autoCategorize($('pcDesc').value), nomes = (db.categories || []).map(x => x.name); $('pcCat').value = nomes.includes(c) ? c : nomes.includes('Despesas eventuais') ? 'Despesas eventuais' : nomes[0] || ''; };
+    $('pcDesc').addEventListener('input', cat); cat();
+    upd();
+  }
+  window.plCompra = abrirCompra;
+  window.plLancarCompra = () => {
+    const desc = $('pcDesc').value.trim().slice(0, 60), preco = parseMoneyBR($('pcPreco').value), n = Math.max(1, Math.min(48, Number($('pcN').value) || 1));
+    const parc = $('pcParc').value.trim() ? parseMoneyBR($('pcParc').value) : null, v = cent(parc > 0 ? parc : preco / n);
+    if (!desc) return toast('Diga o que está comprando', 'error');
+    if (!(v > 0)) return toast('Digite o preço', 'error');
+    const h = new Date(), Y = h.getFullYear(), M = h.getMonth(), met = $('pcMet').value, cat = $('pcCat').value, date = todayISO();
+    ensureYear(Y);
+    if (n > 1) db.installments.push({ id: agoraTs(), desc, cat, value: v, total: n, startYear: Y, startMonth: M, method: met, date });
+    else (db.events[getKey(Y, M)] = db.events[getKey(Y, M)] || []).push({ id: agoraTs(), desc, cat, value: v, method: met, type: 'eventual', date });
+    modal.close(); saveDB(); renderAll();
+    toast(n > 1 ? `${desc}: ${n}x de ${fmt(v)} lançado` : `${desc} lançado`, 'success');
+  };
+
+  // ── QUANTO CUSTA UM CARRO ────────────────────────────────────────────
+  function pmt(i, n, pv) { return i > 0 ? pv * i / (1 - Math.pow(1 + i, -n)) : pv / n; }
+  function simularCarro(o) {
+    const fin = Math.max(0, o.preco - (o.entrada || 0)), n = o.parcelas || 0;
+    const prestacao = n > 0 && fin > 0 ? (o.parcela > 0 ? o.parcela : pmt((o.juros || 0) / 100, n, fin)) : 0;
+    const itens = [['Prestação', prestacao, n > 0 ? `${n}x` : ''], ['Seguro', (o.seguro || 0) / 12, 'por mês'], ['IPVA', o.preco * (o.ipva || 0) / 100 / 12, 'por mês'],
+      ['Combustível', o.combustivel > 0 && o.consumo > 0 ? o.km / o.consumo * o.combustivel : 0, `${Math.round(o.km || 0)} km/mês`], ['Manutenção', (o.manutencao || 0) / 12, 'por mês'], ['Outros', o.outros || 0, 'estacionamento, lavagem']];
+    const total = itens.reduce((a, x) => a + x[1], 0), semPrest = total - prestacao, folga = folgaMedia(12);
+    return { itens, total, semPrest, prestacao, folga, sobra: folga - total, entrada: o.entrada || 0, semComb: !(o.combustivel > 0) };
+  }
+  window.simularCarro = simularCarro;
+  function abrirCarro(pre) {
+    pre = pre || {};
+    const campo = (id, lab, val, ph, tipo) => `<div class="input-group"><label for="${id}">${lab}</label><input id="${id}" type="${tipo || 'text'}" inputmode="decimal" placeholder="${ph || ''}" value="${val != null ? esc(String(val)) : ''}"></div>`;
+    modal.show('Quanto custa um carro', `
+      <p class="pl-n" style="margin:0 0 12px">Os valores sugeridos são estimativas: troque pelos da cotação do seguro, do seu estado e do seu uso.</p>
+      <div class="pl-2">${campo('ccPreco', 'Preço do carro (R$)', pre.preco ? fmtInput(pre.preco) : '', '0,00')}${campo('ccEntrada', 'Entrada (R$)', '', '0,00')}</div>
+      <div class="pl-2">${campo('ccN', 'Parcelas (0 = à vista)', pre.parcelas || 0, '', 'number')}${campo('ccJuros', 'Juros ao mês (%)', '1,8', '')}</div>
+      <div class="pl-2">${campo('ccSeguro', 'Seguro/ano (R$)', '', 'calculando…')}${campo('ccIpva', 'IPVA (% ao ano)', '4', '')}</div>
+      <div class="pl-2">${campo('ccKm', 'Km por mês', '1000', '', 'number')}${campo('ccConsumo', 'Consumo (km/l)', '11', '')}</div>
+      <div class="pl-2">${campo('ccComb', 'Litro comb. (R$)', '', 'ex.: 6,30')}${campo('ccManut', 'Manut./ano (R$)', '', 'calculando…')}</div>
+      <div class="pl-2">${campo('ccParc', 'Prestação (R$)', pre.parcela ? fmtInput(pre.parcela) : '', 'automática')}${campo('ccOutros', 'Outros/mês (R$)', '', '0,00')}</div>
+      <div id="ccOut" class="pl-out"></div>`, { showFooter: false });
+    const num = id => { const v = $(id).value.trim(); return v ? parseMoneyBR(v) : NaN; };
+    const upd = () => {
+      const preco = num('ccPreco');
+      $('ccSeguro').placeholder = preco > 0 ? fmtInput(preco * 0.045) : 'ex.: 3.000,00';
+      $('ccManut').placeholder = preco > 0 ? fmtInput(Math.max(1200, preco * 0.02)) : 'ex.: 1.500,00';
+      if (!(preco > 0)) { $('ccOut').innerHTML = '<p class="pl-n">Digite o preço do carro.</p>'; return; }
+      const val = (id, def) => Number.isFinite(num(id)) ? num(id) : def;
+      const sim = simularCarro({ preco, entrada: val('ccEntrada', 0), parcelas: Math.max(0, Math.round(val('ccN', 0))), juros: val('ccJuros', 0), parcela: val('ccParc', 0), seguro: val('ccSeguro', preco * 0.045), ipva: val('ccIpva', 4),
+        km: val('ccKm', 1000), consumo: val('ccConsumo', 11), combustivel: val('ccComb', 0), manutencao: val('ccManut', Math.max(1200, preco * 0.02)), outros: val('ccOutros', 0) });
+      const ok = sim.sobra >= 0;
+      $('ccOut').innerHTML = `<p class="pl-v"><strong>${fmt(sim.total)} por mês</strong>${sim.prestacao > 0 ? ` (${fmt(sim.semPrest)} sem a prestação)` : ''}. ${ok ? `<span class="pos">Cabe na sua folga média dos próximos 12 meses (${sin(sim.folga)}), sobrando ${fmt(sim.sobra)}.</span>` : `<span class="neg">Passa da sua folga média dos próximos 12 meses (${sin(sim.folga)}) em ${fmt(-sim.sobra)}.</span>`}</p>
+        <div class="pl-tab">${sim.itens.filter(x => x[1] > 0.004).map(x => `<div class="pl-l pl-2c"><span>${x[0]}<small>${x[2]}</small></span><b>${fmt(x[1])}</b></div>`).join('')}</div>
+        ${sim.entrada > 0 ? `<p class="pl-n">A entrada de ${fmt(sim.entrada)} sai do que você tem hoje (patrimônio: ${fmt(getPatrimonio(...ymDe(tHojeAbs())))}).</p>` : ''}
+        ${sim.semComb ? '<p class="pl-n">Informe o preço do combustível para incluir esse gasto.</p>' : ''}`;
+    };
+    $('ccOut').closest('.modal, body').querySelectorAll('#ccPreco, #ccEntrada, #ccN, #ccJuros, #ccSeguro, #ccIpva, #ccKm, #ccConsumo, #ccComb, #ccManut, #ccParc, #ccOutros').forEach(e => e.addEventListener('input', upd));
+    upd();
+  }
+  window.plCarro = abrirCarro;
+
+  // ── PLANEJAR VIAGEM ──────────────────────────────────────────────────
+  function simularViagem(o) {
+    const dias = Math.max(1, o.dias || 1), pessoas = Math.max(1, o.pessoas || 1), noites = Math.max(0, dias - 1);
+    const itens = [['Passagens', o.passagens || 0], [`Hospedagem (${noites} noite${noites === 1 ? '' : 's'})`, (o.diaria || 0) * noites], [`Dia a dia (${dias} dias, ${pessoas} pessoa${pessoas === 1 ? '' : 's'})`, (o.porDia || 0) * dias * pessoas], ['Extras', o.extras || 0]];
+    const total = itens.reduce((a, x) => a + x[1], 0), tH = tHojeAbs(), meses = Math.max(1, (o.t || tH + 1) - tH), porMes = total / meses, folga = folgaMedia(Math.min(12, meses));
+    return { itens, total, meses, porMes, folga, cabe: porMes <= folga };
+  }
+  window.simularViagem = simularViagem;
+  function abrirViagem(pre) {
+    pre = pre || {};
+    const h = new Date(), prox = new Date(h.getFullYear(), h.getMonth() + 3, 1), mesIni = `${prox.getFullYear()}-${String(prox.getMonth() + 1).padStart(2, '0')}`;
+    const campo = (id, lab, val, ph, tipo) => `<div class="input-group"><label for="${id}">${lab}</label><input id="${id}" type="${tipo || 'text'}" ${tipo ? '' : 'inputmode="decimal"'} placeholder="${ph || ''}" value="${val != null ? esc(String(val)) : ''}"></div>`;
+    modal.show('Planejar viagem', `
+      ${campo('vgDest', 'Para onde', pre.destino || '', 'Ex.: Buenos Aires', 'search')}${campo('vgQuando', 'Quando', pre.mes || mesIni, '', 'month')}
+      <div class="pl-2">${campo('vgDias', 'Dias', pre.dias || 7, '', 'number')}${campo('vgPessoas', 'Pessoas', 1, '', 'number')}</div>
+      <div class="pl-2">${campo('vgPass', 'Passagens (R$)', '', '0,00')}${campo('vgDiaria', 'Hotel/noite (R$)', '', '0,00')}</div>
+      <div class="pl-2">${campo('vgPorDia', 'Dia/pessoa (R$)', '', 'comida etc.')}${campo('vgExtras', 'Extras (R$)', '', 'seguro etc.')}</div>
+      <div id="vgOut" class="pl-out"></div>
+      <button type="button" class="btn primary" style="width:100%;margin-top:10px" onclick="plViagemMeta()">Criar uma meta para a viagem</button>`, { showFooter: false });
+    const num = id => { const v = $(id).value.trim(); return v ? parseMoneyBR(v) : 0; };
+    const upd = () => {
+      const q = $('vgQuando').value, [qy, qm] = q.split('-').map(Number), t = qy ? qy * 12 + qm - 1 : tHojeAbs() + 1;
+      const sim = simularViagem({ dias: Number($('vgDias').value) || 1, pessoas: Number($('vgPessoas').value) || 1, passagens: num('vgPass'), diaria: num('vgDiaria'), porDia: num('vgPorDia'), extras: num('vgExtras'), t });
+      window.__plViagem = { sim, destino: $('vgDest').value.trim(), t };
+      if (!(sim.total > 0)) { $('vgOut').innerHTML = '<p class="pl-n">Preencha os custos para ver o total e quanto guardar por mês.</p>'; return; }
+      $('vgOut').innerHTML = `<p class="pl-v"><strong>${fmt(sim.total)} no total.</strong> Guardando <strong>${fmt(sim.porMes)} por mês</strong> durante ${sim.meses} ${sim.meses === 1 ? 'mês' : 'meses'}, o dinheiro está pronto na data. ${sim.cabe ? `<span class="pos">Cabe na sua folga média (${sin(sim.folga)}).</span>` : `<span class="neg">Passa da sua folga média (${sin(sim.folga)}): adie a data, corte algum item ou parcele as passagens.</span>`}</p>
+        <div class="pl-tab">${sim.itens.filter(x => x[1] > 0.004).map(x => `<div class="pl-l pl-2c"><span>${esc(x[0])}</span><b>${fmt(x[1])}</b></div>`).join('')}</div>`;
+    };
+    ['vgDest', 'vgQuando', 'vgDias', 'vgPessoas', 'vgPass', 'vgDiaria', 'vgPorDia', 'vgExtras'].forEach(id => $(id).addEventListener('input', upd));
+    upd();
+  }
+  window.plViagem = abrirViagem;
+  window.plViagemMeta = () => {
+    const v = window.__plViagem;
+    if (!v || !(v.sim.total > 0)) return toast('Preencha os custos da viagem', 'error');
+    modal.close();
+    setTimeout(() => {
+      novaMetaModal();
+      const [y, m] = ymDe(v.t);
+      $('nmNome').value = `Viagem${v.destino ? ': ' + v.destino : ''}`.slice(0, 40);
+      $('nmTotal').value = fmtInput(cent(v.sim.total));
+      $('nmPrazo').value = `${y}-${String(m + 1).padStart(2, '0')}-01`;
+    }, 220);
+  };
+
+  // ── ENTRADAS NA INÍCIO ────────────────────────────────────────────────
+  const ICO = {
+    compra: '<path d="M6 7h12l-1 12H7z"/><path d="M9 7a3 3 0 0 1 6 0"/>',
+    carro: '<path d="M5 16V11l2-4h10l2 4v5"/><path d="M4 16h16"/><circle cx="8" cy="17" r="1.6"/><circle cx="16" cy="17" r="1.6"/>',
+    viagem: '<path d="M3 14l18-7-7 18-2-8z"/>'
+  };
+  const ico = k => `<span class="ios-av" style="--c:var(--ouro, var(--primary))"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICO[k]}</svg></span>`;
+  window.planejarHTMLios = linha => `<div class="ios-sec">Planejar</div><div class="ios-lista">
+    ${linha(ico('compra'), 'Posso comprar?', 'veja mês a mês se a parcela cabe', null, null, 'plCompra()')}
+    ${linha(ico('carro'), 'Quanto custa um carro', 'prestação, seguro, IPVA, combustível', null, null, 'plCarro()')}
+    ${linha(ico('viagem'), 'Planejar viagem', 'total e quanto guardar por mês', null, null, 'plViagem()')}</div>`;
+  window.planejarHTMLdesk = () => `<section class="panel pl-desk"><h2>Planejar</h2><div class="pl-botoes">
+    <button type="button" class="btn" onclick="plCompra()">Posso comprar?</button><button type="button" class="btn" onclick="plCarro()">Quanto custa um carro</button><button type="button" class="btn" onclick="plViagem()">Planejar viagem</button></div></section>`;
+
+  // ── ASSISTENTE ───────────────────────────────────────────────────────
+  // "posso comprar um ps5 de 4.960 em 10x?" → preço e parcelas do texto
+  function lerPedido(n) {
+    let txt = n;
+    const mp = /(\d{1,2})\s*(?:x|vezes|parcelas?)\b/.exec(txt), parcelas = mp ? Number(mp[1]) : null;
+    // "10x de 496": o valor é o da parcela, não o preço
+    const mv = /\d{1,2}\s*(?:x|vezes|parcelas?)\s*(?:de|por)\s*(?:r\$\s*)?(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:,\d{1,2})?)\s*(mil|k)?\b/.exec(txt);
+    const parcela = mv ? parseMoneyBR(mv[1]) * (mv[2] ? 1000 : 1) : null;
+    if (mv) txt = txt.replace(mv[0], ' '); else if (mp) txt = txt.replace(mp[0], ' ');
+    let preco = null;
+    const rx = /(?:r\$\s*)?(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:,\d{1,2})?)\s*(mil|k)?\b/g;
+    let m;
+    while ((m = rx.exec(txt))) { let v = parseMoneyBR(m[1]); if (m[2]) v *= 1000; if (Number.isFinite(v) && v >= 10 && (preco == null || v > preco)) preco = v; }
+    if (parcela > 0 && !(preco > parcela)) preco = cent(parcela * parcelas);
+    return { preco, parcelas, parcela };
+  }
+  window.plLerPedido = lerPedido;
+  const btn = (txt, fn) => `<br><button type="button" class="link-btn" onclick="${fn}">${txt} ›</button>`;
+  function ansComprar(t, n) {
+    const p = lerPedido(n), oque = (/comprar\s+(?:(?:uma|um|o|a)\s+)?([a-z0-9 ]{2,30}?)(?:\s+(?:de|por|em|que|com)\b|$)/.exec(n) || [])[1];
+    if (!(p.preco > 0)) return `Me diga o preço e em quantas vezes. Ex.: <em>posso comprar uma TV de 3.500 em 10x?</em>${btn('Abrir o simulador', 'plCompra()')}`;
+    const sim = simularCompra({ preco: p.preco, parcelas: p.parcelas || 1, parcela: p.parcela });
+    const pior = sim.meses.reduce((a, x) => x.depois < a.depois ? x : a);
+    return `${frase(sim)}<br>${assistLista([`Folga de ${nomeT(sim.meses[0].t)}: ${sin(sim.meses[0].folga)}`, ...(sim.n > 1 ? [`Pior mês: ${nomeT(pior.t)}, ${pior.depois < -0.004 ? 'falta' : 'sobra'} ${fmt(Math.abs(pior.depois))} depois da parcela`] : [])])}`
+      + btn('Ver mês a mês e lançar', `plCompra(${jsArg({ desc: oque ? oque.trim().slice(0, 60) : '', preco: p.preco, parcelas: p.parcelas || 1, parcela: p.parcela && Math.abs(p.parcela * p.parcelas - p.preco) > 0.05 ? p.parcela : null })})`);
+  }
+  function ansCarro(t, n) {
+    const p = lerPedido(n), base = p.preco > 0 ? simularCarro({ preco: p.preco, seguro: p.preco * 0.045, ipva: 4, km: 1000, consumo: 11, combustivel: 0, manutencao: Math.max(1200, p.preco * 0.02), parcelas: p.parcelas || 0, juros: 1.8, parcela: p.parcela }) : null;
+    if (base && base.prestacao > 0) return `Um carro de ${fmt(p.preco)} em ${p.parcelas}x custa umas <strong>${fmt(base.total)} por mês</strong>: ${fmt(base.prestacao)} de prestação${p.parcela ? '' : ' (juros estimados de 1,8% ao mês)'} e ${fmt(base.semPrest)} de seguro, IPVA e manutenção estimados, fora o combustível. ${base.sobra >= 0 ? `<span class="pos">Cabe na sua folga média de ${sin(base.folga)}.</span>` : `<span class="neg">Passa da sua folga média de ${sin(base.folga)} em ${fmt(-base.sobra)}.</span>`}`
+      + btn('Abrir o simulador de carro', `plCarro(${jsArg({ preco: p.preco, parcelas: p.parcelas, parcela: p.parcela })})`);
+    return (base ? `Um carro de ${fmt(p.preco)} custa umas <strong>${fmt(base.semPrest)} por mês</strong> para manter (seguro, IPVA e manutenção estimados), fora o combustível e a prestação. Sua folga média é de ${sin(base.folga)}.` : 'Monto a conta de quanto custa ter um carro: prestação, seguro, IPVA, combustível e manutenção, comparados com a sua folga.')
+      + btn('Abrir o simulador de carro', `plCarro(${jsArg({ preco: p.preco || null, parcelas: p.parcelas || null })})`);
+  }
+  function ansViagem(t, n) {
+    const dest = (/(?:para|pra)\s+(?:o |a )?([a-z][a-z ]{2,30}?)(?:\s+(?:em|de|por|com|no|na)\b|$)/.exec(n) || [])[1], dias = (/(\d{1,2})\s*dias/.exec(n) || [])[1];
+    const im = monthsFull.findIndex(x => new RegExp(`\\b${normTok(x)}\\b`).test(n)), h = new Date(), ma = h.getMonth();
+    const mes = im >= 0 ? `${h.getFullYear() + (im <= ma ? 1 : 0)}-${String(im + 1).padStart(2, '0')}` : null;
+    return `Monto o orçamento da viagem${dest ? ` para ${esc(dest.replace(/\b\w/g, c => c.toUpperCase()))}` : ''}: total, quanto guardar por mês até a data e se cabe na sua folga.` + btn('Planejar a viagem', `plViagem(${jsArg({ destino: dest ? dest.replace(/\b\w/g, c => c.toUpperCase()).slice(0, 40) : '', dias: dias ? Number(dias) : null, mes })})`);
+  }
+  // Só pedidos de PLANO. "quanto gastei com viagem", "a meta da viagem", "a parcela do carro" seguem para as respostas de sempre.
+  const passado = /\bgastei|\bgastos?\b|\bgastamos|\bpaguei|\bcomprei|\brecebi|\bmetas?\b|\bobjetivo|\bfatura|\balerta|\bparcela d[oa]\b|\bquando (acaba|termina|vence)|\bvence/;
+  const pedido = rx => ({ test: n => !passado.test(n) && rx.test(n) });
+  if (typeof ASSIST_INTENCOES !== 'undefined') ASSIST_INTENCOES.unshift(
+    [pedido(/(cust|mant(er|enho)|\bter\b|compr|financi|troc|simul|posso|da pra|consigo|vale a pena|quero|cabe).*\b(carro|veiculo|moto)\b/), ansCarro],
+    [pedido(/(posso|da pra|consigo|cabe|vale a pena|devo) .*(comprar|compra|parcelar)|comprar .*\d|\d+\s*x\b.*(cabe|posso)/), ansComprar],
+    [pedido(/viajar|(planej|organiz|orcamento|quero|vou|cust|guardar|juntar|posso|simul|quanto (fica|preciso)|fazer uma).*(viagem|\bferias\b)/), ansViagem]);
+})();
+</script>
+<style id="v105-planejar">
+.pl-2 { display: grid; align-items: end; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
+.pl-2 .input-group { margin-bottom: 10px; }
+.pl-out { margin-top: 6px; }
+.pl-v { margin: 0 0 10px; font-size: .92rem; line-height: 1.5; }
+.pl-n { margin: 8px 0 0; font-size: .78rem; color: var(--text-muted); line-height: 1.45; }
+.pl-tab { border-radius: 14px; background: var(--surface-warm); padding: 4px 12px; }
+.pl-l { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; padding: 7px 0; font-size: .86rem; font-variant-numeric: tabular-nums; }
+.pl-l + .pl-l { border-top: 1px solid var(--border-soft); }
+.pl-l span:not(:first-child), .pl-l b { text-align: right; }
+.pl-l.pl-h { font-size: .74rem; color: var(--text-muted); font-weight: 600; }
+.pl-l.pl-2c { grid-template-columns: 1fr auto; }
+.pl-l small { display: block; font-size: .72rem; color: var(--text-muted); }
+.pl-l b.warn, .pl-v .warn { color: var(--warn); }
+.pl-lanc { margin-top: 14px; }
+.pl-lanc summary { cursor: pointer; font-weight: 600; font-size: .9rem; margin-bottom: 10px; }
+.pl-desk { margin-top: 16px; }
+.pl-botoes { display: flex; flex-wrap: wrap; gap: 8px; }
+</style>
 </body>
 </html>
