@@ -6205,7 +6205,7 @@ if (document.readyState === 'loading') {
 
 <script>
 // ── [17] Versão visível ─────────────────────────────────────────────────
-const APP_VERSION = 'v103';
+const APP_VERSION = 'v104';
 // Data fixa do release (antes era new Date() — mostrava sempre "hoje",
 // o que não informa nada). Atualize junto com APP_VERSION a cada release.
 const APP_BUILD_DATE = '2026-09-24';
@@ -6913,13 +6913,17 @@ function sanitizeData(data) {
         const ok = obj(c.market) && Number.isFinite(c.market.value) && c.market.value >= 0 &&
           typeof c.market.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(c.market.date);
         if (!ok) delete c.market;
-        else if (c.market.tab) c.market = { value: c.market.value, date: c.market.date, ts: safeNum(c.market.ts, 0), tab: { ap: safeNum(c.market.tab.ap, 0), rs: safeNum(c.market.tab.rs, 0) } };   // v102
+        else {
+          const mk = c.market, u = Number.isFinite(mk.usd) && Number.isFinite(mk.cot) && mk.cot > 0 ? { usd: mk.usd, cot: mk.cot } : {};
+          c.market = { value: mk.value, date: mk.date, ...u, ...(Number.isFinite(mk.antes) ? { antes: mk.antes } : {}), ...(mk.tab ? { ts: safeNum(mk.ts, 0), tab: { ap: safeNum(mk.tab.ap, 0), rs: safeNum(mk.tab.rs, 0) } } : {}) };   // v102/v104
+        }
       }
       if (c.marketAnteriores != null) {   // v101
         const lst = (Array.isArray(c.marketAnteriores) ? c.marketAnteriores : []).filter(a => obj(a) && Number.isFinite(a.value) && a.value >= 0 && typeof a.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(a.date))
-          .map(a => ({ value: a.value, date: a.date, ...(a.tab ? { ts: safeNum(a.ts, 0), tab: { ap: safeNum(a.tab.ap, 0), rs: safeNum(a.tab.rs, 0) } } : {}) })).slice(-60);
+          .map(a => ({ value: a.value, date: a.date, ...(Number.isFinite(a.antes) ? { antes: a.antes } : {}), ...(Number.isFinite(a.usd) && Number.isFinite(a.cot) && a.cot > 0 ? { usd: a.usd, cot: a.cot } : {}), ...(a.tab ? { ts: safeNum(a.ts, 0), tab: { ap: safeNum(a.tab.ap, 0), rs: safeNum(a.tab.rs, 0) } } : {}) })).slice(-60);
         if (lst.length) c.marketAnteriores = lst; else delete c.marketAnteriores;
       }
+      if (c.moeda != null && c.moeda !== 'USD') delete c.moeda;   // v104: investimento em dólar
       if (c.target != null) { const t = safeNum(c.target, NaN); if (t > 0 && t <= 100) c.target = t; else delete c.target; }
       const saneiaAncoraClasse = a => {   // v87/v88
         const ok = obj(a) && Number.isFinite(a.value) && a.value >= 0 && typeof a.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(a.date);
@@ -6928,6 +6932,7 @@ function sanitizeData(data) {
           tab: { ap: safeNum(a.tab && a.tab.ap, 0), rs: safeNum(a.tab && a.tab.rs, 0) } };
         if (Number.isFinite(a.antes)) s.antes = a.antes;
         if (Number.isFinite(a.aplicado) && a.aplicado >= 0) s.aplicado = a.aplicado;   // v102
+        if (Number.isFinite(a.usd) && a.usd >= 0 && Number.isFinite(a.cot) && a.cot > 0) { s.usd = a.usd; s.cot = a.cot; }   // v104
         if (a.motivo === 'guardado') s.motivo = 'guardado';   // v89
         return s;
       };
@@ -7091,6 +7096,21 @@ function sanitizeData(data) {
     data.chatHistory = data.chatHistory.filter(m => obj(m) && typeof m.html === 'string');
     if (!obj(data.paidStatus)) data.paidStatus = {};
     if (data.custoVidaMensal != null) { const v = safeNum(data.custoVidaMensal, 0); data.custoVidaMensal = v > 0 ? v : null; }
+    if (data.fechamentos != null) {   // v104: retratos dos meses fechados
+      const n = v => safeNum(v, 0), txt = v => String(v == null ? '' : v).slice(0, 80), lst = v => Array.isArray(v) ? v.filter(obj) : [], out = {};
+      const TIPOS = ['rendimento', 'acerto', 'guardado', 'inicio', 'devolver', 'outros', 'nova', 'mudou', 'cambio'];
+      Object.entries(obj(data.fechamentos) ? data.fechamentos : {}).forEach(([k, f]) => {
+        const [ky, km] = k.split('-').map(Number);
+        if (!/^\d{4}-\d{1,2}$/.test(k) || km > 11 || ky < 2000 || !obj(f) || !Number.isFinite(f.patrimonio) || !/^\d{4}-\d{2}-\d{2}$/.test(String(f.em || ''))) return;
+        out[k] = { em: f.em, patrimonio: f.patrimonio, entradas: n(f.entradas), gastos: n(f.gastos), guardado: n(f.guardado), devolver: n(f.devolver), aplicado: n(f.aplicado), aMercado: !!f.aMercado,
+          contas: lst(f.contas).filter(c => isSafeId(c.id)).map(c => ({ id: c.id, nome: txt(c.nome), cor: safeColor(c.cor, '#8E8E93'), valor: n(c.valor), ...(c.semSaldo ? { semSaldo: true } : {}) })),
+          classes: lst(f.classes).filter(c => isSafeId(c.id)).map(c => ({ id: c.id, label: txt(c.label), color: safeColor(c.color, '#8E8E93'), reserve: !!c.reserve, valor: n(c.valor), ...(Number.isFinite(c.usd) ? { usd: c.usd } : {}) })),
+          faturas: lst(f.faturas).filter(x => isSafeId(x.metodo)).map(x => ({ metodo: x.metodo, conta: isSafeId(x.conta) ? x.conta : '', tv: Math.trunc(n(x.tv)), dia: Math.trunc(n(x.dia)), valor: n(x.valor) })),
+          ponte: obj(f.ponte) ? { de: n(f.ponte.de), linhas: lst(f.ponte.linhas).filter(l => TIPOS.includes(l.tipo)).map(l => ({ tipo: l.tipo, nome: txt(l.nome), valor: n(l.valor) })) } : null,
+          ...(typeof f.aceito === 'string' ? { aceito: f.aceito.slice(0, 400) } : {}) };
+      });
+      data.fechamentos = out;
+    }
     if (data.metaGuardar != null) {   // v103: quanto guardar por mês (valor fixo ou % do que entra)
       const g = data.metaGuardar, v = obj(g) ? safeNum(g.valor, 0) : 0, pct = obj(g) && g.tipo === 'pct';
       if (v > 0 && !(pct && v > 100)) data.metaGuardar = { tipo: pct ? 'pct' : 'valor', valor: v }; else delete data.metaGuardar;
@@ -8009,6 +8029,11 @@ function ehMesAtual(y, m) {
   return y === now.getFullYear() && m === now.getMonth();
 }
 function getContaExibida(y, m, contaId) {
+  const f = retratoDe(y, m);   // v104: mês fechado mostra o retrato
+  if (f) return f.contas.filter(c => contaId == null || c.id === contaId).reduce((a, c) => a + c.valor, 0);
+  return contaViva(y, m, contaId);
+}
+function contaViva(y, m, contaId) {
   return ehMesAtual(y, m) ? getSaldoAcumulado(y, m, new Date().getDate(), contaId) : getSaldoAcumulado(y, m, undefined, contaId);
 }
 
@@ -8051,7 +8076,7 @@ function ancoraClasse(c) {
   if (!a || !Number.isFinite(a.value) || !/^\d{4}-\d{2}-\d{2}$/.test(String(a.date || ''))) return null;
   const [y, m, d] = a.date.split('-').map(Number);
   return { value: a.value, date: a.date, ts: Number(a.ts) || 0, tab: a.tab || { ap: 0, rs: 0 }, t: y * 12 + m - 1, dia: d,
-    aplicado: Number.isFinite(a.aplicado) ? a.aplicado : a.value };   // v102: o acerto não apaga o rendimento acumulado
+    aplicado: Number.isFinite(a.aplicado) ? a.aplicado : a.value, usd: Number.isFinite(a.usd) ? a.usd : null };   // v102: o acerto não apaga o rendimento acumulado
 }
 // Valores da ABA Investimentos (sem data) de uma classe num mês
 function tabClasse(y, m, id) {
@@ -8089,9 +8114,12 @@ function fluxosDepoisDaAncora(id, a, fim, cadaUm) {
   }
   return soma;
 }
+// v104: hora sempre crescente — duas correções no mesmo milissegundo não empatam
+let _ultimoTs = 0;
+function agoraTs() { _ultimoTs = Math.max(Date.now(), _ultimoTs + 1); return _ultimoTs; }
 function novaAncoraClasse(id, valor, antes) {
   const now = new Date();
-  const a = { value: Math.round(valor * 100) / 100, date: todayISO(), ts: Date.now(), tab: tabClasse(now.getFullYear(), now.getMonth(), id) };
+  const a = { value: Math.round(valor * 100) / 100, date: todayISO(), ts: agoraTs(), tab: tabClasse(now.getFullYear(), now.getMonth(), id) };
   if (Number.isFinite(antes)) a.antes = Math.round(antes * 100) / 100;   // v88: o que o app mostrava
   return a;
 }
@@ -8169,9 +8197,9 @@ function getCarteiraMercado() {
   let temMercado = false;
   getInvestClasses().forEach(c => {
     const aplicado = custo.porClasse[c.id] || 0, mercado = ce.porClasse[c.id], pt = pontoDaClasse(c, fim);
-    const informado = !!pt && (pt.tipo === 'mercado' || Math.abs(mercado - aplicado) >= 0.005);
+    const informado = (!!pt && pt.tipo === 'mercado') || ((!!pt || ehDolar(c)) && Math.abs(mercado - aplicado) >= 0.005);
     if (informado) temMercado = true;
-    porClasse[c.id] = { aplicado, mercado, informado, data: informado ? pt.date : null };
+    porClasse[c.id] = { aplicado, mercado, informado, data: informado ? (pt ? pt.date : (cotacaoDolar(todayISO()) || {}).data || null) : null, pelaCotacao: informado && !pt, usd: ce.dolares[c.id] != null ? ce.dolares[c.id] : null };
   });
   const legado = !temMercado && db.portfolio && typeof db.portfolio.value === 'number' && db.portfolio.value > 0 ? db.portfolio : null;
   return { porClasse, aplicado: custo.total, mercado: ce.total, reserva: ce.reserva, investimentos: ce.investimentos, temMercado, legado };
@@ -8225,7 +8253,7 @@ function getInvestidoAcumulado() {
 // O valor de mercado anterior vai para o histórico, para os meses passados não mudarem
 function definirMarketClasse(c, novo) {
   if (c.market && Number.isFinite(c.market.value) && !(novo && isoDay(novo.date) === isoDay(c.market.date)))
-    c.marketAnteriores = (Array.isArray(c.marketAnteriores) ? c.marketAnteriores : []).concat([{ value: c.market.value, date: isoDay(c.market.date) }]).slice(-60);
+    c.marketAnteriores = (Array.isArray(c.marketAnteriores) ? c.marketAnteriores : []).concat([{ ...c.market, date: isoDay(c.market.date) }]).slice(-60);   // v104: guarda tudo (hora, foto da aba, dólares)
   if (novo) c.market = novo; else delete c.market;
 }
 // ── v102 · UMA REGRA SÓ PARA O VALOR DE CADA INVESTIMENTO ───────────────
@@ -8238,7 +8266,7 @@ function pontosDaClasse(c) {
     if (!d) return null;
     const [y, m, dia] = d.split('-').map(Number);
     // valores antigos não têm hora: o atual ganha do que foi informado no mesmo dia, o do histórico perde
-    return { tipo: 'mercado', value: x.value, date: d, t: y * 12 + m - 1, dia, ts: Number(x.ts) || 0, tab: x.tab || null, ordem: Number(x.ts) || (atual ? Infinity : 0) };
+    return { tipo: 'mercado', value: x.value, antes: Number.isFinite(x.antes) ? x.antes : null, usd: Number.isFinite(x.usd) ? x.usd : null, date: d, t: y * 12 + m - 1, dia, ts: Number(x.ts) || 0, tab: x.tab || null, ordem: Number(x.ts) || (atual ? Infinity : 0) };
   };
   return ancorasDaClasse(c).map(x => ({ tipo: 'conferencia', ...x.a, ordem: x.a.ts }))
     .concat((Array.isArray(c.marketAnteriores) ? c.marketAnteriores : []).map(x => mk(x, false)), c.market ? [mk(c.market, true)] : [])
@@ -8246,31 +8274,183 @@ function pontosDaClasse(c) {
     .sort((p, q) => p.date.localeCompare(q.date) || (p.ordem === q.ordem ? 0 : p.ordem - q.ordem));
 }
 function pontoDaClasse(c, fim) { return pontosDaClasse(c).filter(p => p.t <= fim).pop() || null; }
+// ── v104 · INVESTIMENTO EM DÓLAR ─────────────────────────────────────────
+// A classe com moeda 'USD' guarda o valor em dólares: o que entra (em reais,
+// que é o que sai da conta) vira dólar pela cotação do dia, e o total vira real
+// pela cotação do fim de cada mês (hoje, a mais recente). Cotação PTAX de venda
+// do Banco Central (série 1, a mesma fonte do CDI) ou a que a pessoa informar.
+const CAMBIO_KEY = 'financeapp_cambio_v1', CAMBIO_MANUAL_KEY = 'financeapp_cambio_manual_v1';
+const ehDolar = c => !!c && c.moeda === 'USD';
+const fmtUSD = v => window.__ocultarValores ? 'US$ ••••' : 'US$ ' + (Number(v) || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+let _cambioCache = null;
+function cambioSerie() {
+  const c = lerJSONLocal(CAMBIO_KEY), em = c && c.em;
+  if (!_cambioCache || _cambioCache.em !== em) _cambioCache = { em, dias: c && c.dias ? Object.keys(c.dias).sort().map(d => [d, c.dias[d]]) : [] };
+  return _cambioCache.dias;
+}
+// Cotação valendo na data (a última publicada até ela). null = nenhuma conhecida.
+function cotacaoDolar(iso) {
+  const dias = cambioSerie(), man = lerJSONLocal(CAMBIO_MANUAL_KEY);
+  let lo = 0, hi = dias.length - 1, ach = null;
+  while (lo <= hi) { const mid = (lo + hi) >> 1; if (dias[mid][0] <= iso) { ach = dias[mid]; lo = mid + 1; } else hi = mid - 1; }
+  const m = man && Number.isFinite(man.valor) && man.valor > 0 && /^\d{4}-\d{2}-\d{2}$/.test(man.data || '') ? [man.data, man.valor, true] : null;
+  if (m && m[0] <= iso && (!ach || m[0] >= ach[0])) return { valor: m[1], data: m[0], manual: true };
+  if (ach) return { valor: ach[1], data: ach[0], manual: false };
+  if (dias.length) return { valor: dias[0][1], data: dias[0][0], manual: false };   // antes da série: a primeira
+  return m ? { valor: m[1], data: m[0], manual: true } : null;
+}
+const isoDoMes = (t, dia) => { const y = Math.floor(t / 12), m = t % 12, ult = new Date(y, m + 1, 0).getDate(); return `${y}-${String(m + 1).padStart(2, '0')}-${String(Math.min(ult, Math.max(1, dia))).padStart(2, '0')}`; };
+const isoFimDoMes = t => t === tHojeAbs() ? todayISO() : isoDoMes(t, 31);
+// Dólares da classe no fim do mês absoluto `fim` (null = sem cotação)
+function dolaresEm(c, fim) {
+  if (!cotacaoDolar(todayISO())) return null;
+  const p = pontoDaClasse(c, fim), conv = (t, dia, v) => { usd += v / cotacaoDolar(isoDoMes(t, dia)).valor; };
+  let usd = 0;
+  if (p) {
+    usd = Number.isFinite(p.usd) ? p.usd : p.value / cotacaoDolar(p.date).valor;
+    if (p.tab) fluxosDepoisDaAncora(c.id, p, fim, conv);
+    else for (let t = p.t; t <= fim && t - p.t < 1200; t++) {   // valor antigo sem hora: como fluxoClasseDepois
+      const [y, m] = ymDe(t), md = getMonthData(y, m);
+      let resto = t === p.t ? 0 : (md.porClasse || {})[c.id] || 0;
+      (md.aportes || []).forEach(it => { if (it.investClass !== c.id) return; const d = isoDay(it.date); if (t === p.t ? d > p.date : true) { conv(t, d ? Number(d.slice(8, 10)) : 15, it.value); if (t !== p.t) resto -= it.value; } });
+      if (Math.abs(resto) >= 0.005) conv(t, 15, resto);
+    }
+  } else {
+    const op = safeNum(c.opening, 0), ini = firstDataMonth();
+    if (op > 0) { const d = isoDay(c.openingDate) || (ini != null ? isoDoMes(ini, 1) : todayISO()); usd += op / cotacaoDolar(d).valor; }
+    if (ini != null) for (let t = ini; t <= fim && t - ini < 1200; t++) {
+      const [y, m] = ymDe(t), md = getMonthData(y, m);
+      let resto = (md.porClasse || {})[c.id] || 0;
+      (md.aportes || []).forEach(it => { if (it.investClass !== c.id) return; const d = isoDay(it.date); conv(t, d ? Number(d.slice(8, 10)) : 15, it.value); resto -= it.value; });
+      if (Math.abs(resto) >= 0.005) conv(t, 15, resto);
+    }
+  }
+  return Math.max(0, usd);
+}
+let _cambioTentou = false;
+function atualizarCambio(forcar) {
+  if (!forcar && (_cambioTentou || navigator.onLine === false)) return Promise.resolve(null);
+  _cambioTentou = true;
+  const ini = Math.max(indicesDesdeNecessario(), tHojeAbs() - 119), h = new Date();   // a série diária vem em até 10 anos
+  const dIni = `01/${String(ini % 12 + 1).padStart(2, '0')}/${Math.floor(ini / 12)}`, dFim = `${String(h.getDate()).padStart(2, '0')}/${String(h.getMonth() + 1).padStart(2, '0')}/${h.getFullYear()}`;
+  const ctl = typeof AbortController === 'function' ? new AbortController() : null, timer = ctl ? setTimeout(() => ctl.abort(), 12000) : null;
+  return fetch(`https://api.bcb.gov.br/dados/serie/bcdata.sgs.1/dados?formato=json&dataInicial=${dIni}&dataFinal=${dFim}`, { signal: ctl ? ctl.signal : undefined, cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer' })
+    .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+    .then(j => {
+      const dias = {};
+      (Array.isArray(j) ? j : []).forEach(x => {
+        const [d, m, y] = String(x && x.data || '').split('/').map(Number), v = parseFloat(String(x && x.valor).replace(',', '.'));
+        if (y > 1990 && m >= 1 && m <= 12 && d >= 1 && d <= 31 && Number.isFinite(v) && v > 0.5 && v < 50) dias[`${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`] = v;
+      });
+      if (!Object.keys(dias).length) throw new Error('série do dólar vazia');
+      salvarJSONLocal(CAMBIO_KEY, { em: Date.now(), dias });
+      return true;
+    })
+    .catch(e => { console.warn('[câmbio]', e && e.message); return null; })
+    .finally(() => { if (timer) clearTimeout(timer); });
+}
+// Com classe em dólar: busca a cotação uma vez por sessão (se tiver mais de 12 h)
+function agendarCambio() {
+  if (!getInvestClasses().some(ehDolar)) return;
+  const c = lerJSONLocal(CAMBIO_KEY);
+  if (c && c.em && Date.now() - c.em < 12 * 3600e3) return;
+  atualizarCambio().then(ok => { if (ok && typeof renderAll === 'function') renderAll(); });
+}
+function cotacaoHTML() {
+  if (!getInvestClasses().some(ehDolar)) return '';
+  const q = cotacaoDolar(todayISO());
+  return `<p class="iv-dica cambio-linha">${q ? `Dólar: <strong>R$ ${q.valor.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 4 })}</strong> ${q.manual ? `(você informou em ${q.data.split('-').reverse().slice(0, 2).join('/')})` : `(PTAX de ${q.data.split('-').reverse().slice(0, 2).join('/')}, Banco Central)`}` : 'Sem cotação do dólar ainda: os investimentos em dólar valem o que foi aplicado.'}
+    · <button type="button" class="link-btn" onclick="openCambioModal()">${q ? 'mudar' : 'informar'}</button></p>`;
+}
+function openCambioModal() {
+  const man = lerJSONLocal(CAMBIO_MANUAL_KEY) || {}, q = cotacaoDolar(todayISO());
+  modal.show('Cotação do dólar', `
+    <p class="muted" style="margin:0 0 12px;font-size:.88rem">O app usa a PTAX de venda do Banco Central. Se a sua corretora usa outra cotação, informe aqui: ela vale a partir de hoje, até sair uma cotação mais nova.</p>
+    <div class="input-group"><label for="cbValor">Quanto vale US$ 1,00 hoje (R$)</label><input id="cbValor" type="text" inputmode="decimal" placeholder="${q ? escapeHtml(String(q.valor).replace('.', ',')) : '5,40'}" value="${man.data === todayISO() && man.valor ? escapeHtml(String(man.valor).replace('.', ',')) : ''}"></div>
+    <button type="button" class="link-btn" onclick="buscarCambioAgora()">Buscar a cotação do Banco Central agora</button>`, {
+    confirmLabel: 'Salvar',
+    onConfirm: () => {
+      const raw = document.getElementById('cbValor').value.trim();
+      if (!raw) { salvarJSONLocal(CAMBIO_MANUAL_KEY, {}); renderAll(); toast('Usando a cotação do Banco Central', 'success'); return; }
+      const v = parseFloat(raw.replace(/\./g, '').replace(',', '.'));
+      if (!Number.isFinite(v) || v < 0.5 || v > 50) { toast('Cotação inválida, ex.: 5,43', 'error'); return false; }
+      salvarJSONLocal(CAMBIO_MANUAL_KEY, { valor: v, data: todayISO() });
+      renderAll();
+      toast('Cotação salva', 'success');
+    }
+  });
+}
+function buscarCambioAgora() {
+  toast('Buscando a cotação no Banco Central…', 'info', 1500);
+  atualizarCambio(true).then(ok => { modal.close(); if (ok) { renderAll(); toast('Cotação do dólar atualizada', 'success'); } else toast('Não deu para buscar agora (sem internet?). Você pode informar à mão.', 'warn', 4500); });
+}
+window.openCambioModal = openCambioModal;
+// v104 · corrigir o valor de UM investimento: vale a partir de hoje
+function corrigirValorClasse(id) {
+  const c = getInvestClass(id);
+  if (!c) return;
+  const at = classeHoje(c), us = at.usd != null, atual = us ? at.usd : at.valor;
+  modal.show(`Corrigir ${c.label}`, `
+    <p class="muted" style="margin:0 0 12px;font-size:.88rem">Quanto ${escapeHtml(c.label)} vale hoje, como aparece no banco ou na corretora. A partir de hoje o app parte desse valor e soma o que você guardar ou tirar depois. Os meses anteriores não mudam.</p>
+    <div class="input-group"><label for="cvcValor">Vale hoje (${us ? 'US$' : 'R$'})</label><input id="cvcValor" type="text" inputmode="decimal" value="${escapeHtml(fmtInput(atual))}">
+      <small class="muted" id="cvcInfo" style="display:block;margin-top:4px;font-size:.78rem">No app: ${us ? `${fmtUSD(atual)} ≈ ${fmt(at.valor)}` : fmt(atual)}</small></div>
+    ${atual > 0.004 ? `<div class="input-group"><label for="cvcTipo">A diferença é</label><select id="cvcTipo"><option value="rendimento">rendimento (ou perda)</option><option value="acerto">algo que faltava registrar</option></select></div>` : ''}`, {
+    confirmLabel: 'Corrigir',
+    onConfirm: () => {
+      const v = readMoney('cvcValor');
+      if (!Number.isFinite(v) || v < 0) { toast('Valor inválido, ex.: 1.234,56', 'error'); return false; }
+      if (Math.abs(v - atual) < 0.005) { toast('O valor já era esse', 'info'); return; }
+      informarValorClasse(c, v, atual > 0.004 ? document.getElementById('cvcTipo').value : 'guardado');
+      saveDB();
+      renderAll();
+      toast(`${c.label} corrigido`, 'success');
+    }
+  });
+  const inp = document.getElementById('cvcValor'), tp = document.getElementById('cvcTipo'), info = document.getElementById('cvcInfo');
+  let escolheu = false;
+  if (tp) tp.addEventListener('change', () => { escolheu = true; });
+  inp.addEventListener('input', () => {
+    const v = parseMoneyBR(inp.value), d = Number.isFinite(v) ? v - atual : 0;
+    if (tp && !escolheu) tp.value = Math.abs(d) <= atual * 0.15 ? 'rendimento' : 'acerto';
+    info.textContent = `No app: ${us ? `${fmtUSD(atual)} ≈ ${fmt(at.valor)}` : fmt(atual)}${Math.abs(d) >= 0.005 ? ` · diferença ${d > 0 ? '+' : '−'}${us ? fmtUSD(Math.abs(d)) : fmt(Math.abs(d))}` : ''}${us && Number.isFinite(v) ? ` · ≈ ${fmt(v * at.cot)}` : ''}`;
+  });
+}
+window.corrigirValorClasse = corrigirValorClasse;
+window.buscarCambioAgora = buscarCambioAgora;
+
 // Quanto cada classe vale no fim de (y, m)
 function carteiraEm(y, m) {
   const fim = y * 12 + m, custo = getCarteira(y, m), porClasse = {};
   let reserva = 0, investimentos = 0, aMercado = false;
+  const dolares = {};
   getInvestClasses().forEach(c => {
     const p = pontoDaClasse(c, fim), aplicado = custo.porClasse[c.id] || 0;
-    const v = !p ? aplicado : Math.max(0, p.value + (p.tab ? fluxosDepoisDaAncora(c.id, p, fim) : fluxoClasseDepois(c.id, p.date, fim)));
+    const usd = ehDolar(c) ? dolaresEm(c, fim) : null;   // v104
+    const v = usd != null ? usd * cotacaoDolar(isoFimDoMes(fim)).valor
+      : !p ? aplicado : Math.max(0, p.value + (p.tab ? fluxosDepoisDaAncora(c.id, p, fim) : fluxoClasseDepois(c.id, p.date, fim)));
     porClasse[c.id] = v;
-    if (p && (p.tipo === 'mercado' || Math.abs(v - aplicado) >= 0.005)) aMercado = true;
+    if (usd != null) dolares[c.id] = usd;
+    if ((p && p.tipo === 'mercado') || Math.abs(v - aplicado) >= 0.005) aMercado = true;
     if (c.reserve) reserva += v; else investimentos += v;
   });
-  return { porClasse, reserva, investimentos, total: reserva + investimentos, aplicado: custo.total, aMercado };
+  return { porClasse, dolares, reserva, investimentos, total: reserva + investimentos, aplicado: custo.total, aMercado };
 }
 // Hoje, sem os aportes deste mês com data futura (é o que o banco mostra agora)
 function classeHoje(c) {
   const h = new Date(), Y = h.getFullYear(), M = h.getMonth(), hoje = todayISO();
   const futuro = (getMonthData(Y, M).aportes || []).filter(it => it.investClass === c.id && isoDay(it.date) > hoje).reduce((a, it) => a + it.value, 0);
   const cent = v => Math.round(v * 100) / 100;
-  return { valor: cent((carteiraEm(Y, M).porClasse[c.id] || 0) - futuro), aplicado: cent(Math.max(0, (getCarteira(Y, M).porClasse[c.id] || 0) - futuro)), futuro };
+  const valor = cent((carteiraEm(Y, M).porClasse[c.id] || 0) - futuro), q = ehDolar(c) ? cotacaoDolar(todayISO()) : null;
+  return { valor, aplicado: cent(Math.max(0, (getCarteira(Y, M).porClasse[c.id] || 0) - futuro)), futuro, usd: q ? cent(valor / q.valor) : null, cot: q ? q.valor : null };
 }
 // Grava quanto a classe vale hoje. tipo: 'rendimento' (o aplicado não muda),
 // 'acerto' (faltava registrar: entra no aplicado) ou 'guardado' (já existia antes do app)
+// Em dólar, `valor` é em US$ (vira real pela cotação de hoje).
 function informarValorClasse(c, valor, tipo) {
-  const at = classeHoje(c), novo = novaAncoraClasse(c.id, valor, at.valor);
-  if (tipo === 'rendimento') { definirMarketClasse(c, { value: novo.value, date: novo.date, ts: novo.ts, tab: novo.tab }); return; }
+  const at = classeHoje(c), usd = at.cot ? { usd: Math.round(valor * 100) / 100, cot: at.cot } : null;
+  if (usd) valor = usd.usd * usd.cot;
+  const novo = Object.assign(novaAncoraClasse(c.id, valor, at.valor), usd || {});
+  if (tipo === 'rendimento') { definirMarketClasse(c, { value: novo.value, date: novo.date, ts: novo.ts, tab: novo.tab, antes: novo.antes, ...(usd || {}) }); return; }
   novo.aplicado = Math.max(0, Math.round((at.aplicado + valor - at.valor) * 100) / 100);
   if (tipo === 'guardado') novo.motivo = 'guardado';
   definirAncoraClasse(c, novo);
@@ -8290,14 +8470,143 @@ function faturasEmAberto(y, m, ateDia) {
   });
   return Object.values(por).filter(f => Math.abs(f.valor) >= 0.005).sort((a, b) => a.tv - b.tv || a.dia - b.dia);
 }
-function patrimonioDetalhe(y, m) {
+// Calculado agora, dos lançamentos
+function patrimonioVivo(y, m) {
   const atual = ehMesAtual(y, m), dia = atual ? new Date().getDate() : new Date(y, m + 1, 0).getDate();
-  const conta = getContaExibida(y, m), carteira = carteiraEm(y, m), devolver = aDevolverEm(y, m);
+  const contas = getContas().map(c => ({ id: c.id, nome: c.nome, cor: c.cor, valor: contaViva(y, m, c.id) }));
+  const conta = contaViva(y, m), carteira = carteiraEm(y, m), devolver = aDevolverEm(y, m);
+  const classes = getInvestClasses().map(c => ({ c, v: carteira.porClasse[c.id] || 0 }));
   const faturas = faturasEmAberto(y, m, dia), fatura = faturas.reduce((a, f) => a + f.valor, 0);
   // aporte com data futura já está na carteira do mês, mas ainda não saiu da conta
   const agendado = atual ? (getMonthData(y, m).aportes || []).filter(i => diaNoMes(i, y, m) > dia).reduce((a, i) => a + i.value, 0) : 0;
-  return { y, m, dia, conta, carteira, devolver, faturas, fatura, agendado, total: conta + carteira.total - fatura - devolver - agendado };
+  return { y, m, dia, conta, contas, carteira, classes, devolver, faturas, fatura, agendado, total: conta + carteira.total - fatura - devolver - agendado };
 }
+// O que as telas mostram: o retrato, se o mês está fechado; senão, o cálculo de agora
+function patrimonioDetalhe(y, m) {
+  const f = retratoDe(y, m);
+  if (!f) return patrimonioVivo(y, m);
+  const soma = l => l.reduce((a, x) => a + x.valor, 0), reserva = soma(f.classes.filter(c => c.reserve)), investimentos = soma(f.classes.filter(c => !c.reserve));
+  return { y, m, dia: new Date(y, m + 1, 0).getDate(), conta: soma(f.contas), contas: f.contas, devolver: f.devolver, faturas: f.faturas, fatura: soma(f.faturas), agendado: 0, total: f.patrimonio,
+    classes: f.classes.map(x => ({ c: getInvestClasses().find(c => c.id === x.id) || x, v: x.valor })),
+    carteira: { porClasse: Object.fromEntries(f.classes.map(c => [c.id, c.valor])), dolares: Object.fromEntries(f.classes.filter(c => Number.isFinite(c.usd)).map(c => [c.id, c.usd])), reserva, investimentos, total: reserva + investimentos, aplicado: f.aplicado, aMercado: f.aMercado } };
+}
+// Em conta no fim do mês (retrato ou cálculo; no mês atual é a previsão)
+function contaFimDoMes(y, m) { return retratoDe(y, m) ? getContaExibida(y, m) : getSaldoAcumulado(y, m); }
+
+// ── v104 · FECHAMENTO DO MÊS ─────────────────────────────────────────────
+// Um mês encerrado vira um RETRATO (db.fechamentos['2026-10']): contas,
+// investimentos, faturas, patrimônio e a ponte, como estavam. As telas do
+// passado leem o retrato e não mudam sozinhas. O saldo de HOJE nunca sai dele:
+// continua vindo dos lançamentos. Fecha sozinho no dia 6 do mês seguinte (dá
+// tempo de lançar o que faltou). Se algo muda um mês fechado, o app avisa e a
+// pessoa decide: atualizar os retratos ou deixar (aí a diferença aparece na
+// ponte do mês aberto como "Mudanças em meses já fechados").
+const DIA_FECHA_MES = 6;
+const retratoDe = (y, m) => (db && db.fechamentos && db.fechamentos[getKey(y, m)]) || null;
+const ymDe = t => [Math.floor(t / 12), t % 12];
+const tHojeAbs = () => { const h = new Date(); return h.getFullYear() * 12 + h.getMonth(); };
+const primeiroMesPatrimonio = () => { const a = getSaldoAnchor(); return a._default ? null : a.ay * 12 + a.am; };
+const cent2 = v => Math.round(v * 100) / 100;
+function criarRetrato(t) {
+  const [y, m] = ymDe(t), d = getMonthData(y, m), v = patrimonioVivo(y, m);
+  if (db.fechamentos) delete db.fechamentos[getKey(y, m)];
+  const p = ponteDoMes(y, m);
+  db.fechamentos = db.fechamentos || {};
+  db.fechamentos[getKey(y, m)] = {
+    em: todayISO(), patrimonio: cent2(v.total), entradas: cent2(d.entradas), gastos: cent2(d.gastos), guardado: cent2(d.investido), devolver: cent2(v.devolver),
+    aplicado: cent2(v.carteira.aplicado), aMercado: v.carteira.aMercado,
+    contas: v.contas.map(c => ({ id: c.id, nome: c.nome, cor: c.cor, valor: cent2(c.valor), ...(getSaldoAnchor(c.id)._default ? { semSaldo: true } : {}) })),
+    classes: v.classes.map(x => ({ id: x.c.id, label: x.c.label, color: x.c.color, reserve: !!x.c.reserve, valor: cent2(x.v), ...(v.carteira.dolares[x.c.id] != null ? { usd: cent2(v.carteira.dolares[x.c.id]) } : {}) })),
+    faturas: v.faturas.map(f => ({ metodo: f.metodo, conta: f.conta, tv: f.tv, dia: f.dia, valor: cent2(f.valor) })),
+    ponte: p ? { de: cent2(p.de.total), linhas: p.linhas.map(l => ({ tipo: l.tipo, nome: l.nome, valor: cent2(l.valor) })) } : null
+  };
+}
+// Fecha os meses encerrados que ainda não têm retrato. Devolve quantos fechou.
+function fecharMesesPendentes(ate) {
+  const ini = primeiroMesPatrimonio();
+  if (ini == null) return 0;
+  if (getInvestClasses().some(ehDolar) && !cotacaoDolar(todayISO())) return 0;   // v104: espera a cotação do dólar
+  const lim = ate != null ? ate : tHojeAbs() - (new Date().getDate() >= DIA_FECHA_MES ? 1 : 2);
+  let n = 0;
+  for (let t = ini; t <= lim; t++) if (!retratoDe(...ymDe(t))) { criarRetrato(t); n++; }
+  return n;
+}
+// Contas que passaram a ser acompanhadas depois do retrato: não são mudança no passado
+function contasNovasDesde(f, y, m) {
+  return getContas().map(c => {
+    const era = f.contas.find(x => x.id === c.id);
+    if (era && !(era.semSaldo && !getSaldoAnchor(c.id)._default)) return null;
+    return { nome: c.nome, valor: contaViva(y, m, c.id) - (era ? era.valor : 0) };
+  }).filter(x => x && Math.abs(x.valor) >= 0.005);
+}
+// O que mudou num mês fechado desde o retrato. null = nada (ou já aceito).
+function mudancaDoRetrato(t) {
+  const [y, m] = ymDe(t), f = retratoDe(y, m);
+  if (!f) return null;
+  const d = getMonthData(y, m), v = patrimonioVivo(y, m), novas = contasNovasDesde(f, y, m).reduce((a, x) => a + x.valor, 0);
+  const soma = l => l.reduce((a, x) => a + x.valor, 0);
+  const campos = [['Entradas', f.entradas, d.entradas], ['Gastos', f.gastos, d.gastos], ['Guardado', f.guardado, d.investido], ['Em conta', soma(f.contas), v.conta - novas],
+    ['Investimentos', soma(f.classes), v.carteira.total], ['Faturas em aberto', soma(f.faturas), v.fatura], ['A devolver', f.devolver, v.devolver], ['Patrimônio', f.patrimonio, v.total - novas]]
+    .map(([nome, antes, agora]) => ({ nome, antes, agora: cent2(agora) })).filter(c => Math.abs(c.agora - c.antes) >= 0.015);
+  if (!campos.length) return null;
+  const marca = campos.map(c => c.nome + ':' + c.agora).join('|').slice(0, 400);
+  return f.aceito === marca ? null : { t, y, m, campos, marca };
+}
+let _mudancasVer = 0, _mudancasCache = null;
+function mesesMudados() {
+  const cam = (cambioSerie().length ? _cambioCache.em : 0) + '|' + (localStorage.getItem(CAMBIO_MANUAL_KEY) || '');   // a cotação também muda o passado
+  if (_mudancasCache && _mudancasCache.ver === _mudancasVer && _mudancasCache.db === db && _mudancasCache.cam === cam) return _mudancasCache.lista;
+  const lista = Object.keys(db.fechamentos || {}).map(k => { const [y, m] = k.split('-').map(Number); return y * 12 + m; }).sort((a, b) => a - b).map(mudancaDoRetrato).filter(Boolean);
+  _mudancasCache = { ver: _mudancasVer, db, cam, lista };
+  return lista;
+}
+const nomeMes = (t, ano) => monthsFull[t % 12] + (ano || Math.floor(t / 12) !== new Date().getFullYear() ? ` de ${Math.floor(t / 12)}` : '');
+function reverMesesFechados() {
+  const l = mesesMudados();
+  if (!l.length) return toast('Nenhum mês fechado mudou', 'info');
+  const um = x => `<div class="fm-mes"><strong>${nomeMes(x.t)}</strong>${x.campos.map(c => `<div class="pt-l"><div>${c.nome}</div><b><span class="muted">${fmt(c.antes)} →</span> <span>${fmt(c.agora)}</span></b></div>`).join('')}</div>`;
+  modal.show('Mês fechado mudou', `
+    <p class="muted" style="margin:0 0 12px;font-size:.88rem">Você mexeu em algo que altera ${l.length === 1 ? 'um mês já fechado' : `${l.length} meses já fechados`}. Seu saldo de hoje já considera a mudança; falta decidir o que fazer com a história.</p>
+    ${l.slice(0, 3).map(um).join('')}${l.length > 3 ? `<p class="muted" style="font-size:.84rem">e mais ${l.length - 3} ${l.length === 4 ? 'mês' : 'meses'} em seguida.</p>` : ''}
+    <div style="display:grid;gap:8px;margin-top:14px">
+      <button type="button" class="btn primary" onclick="decidirMesesFechados(true)">Atualizar ${l.length === 1 ? 'o mês' : 'os meses'}</button>
+      <button type="button" class="btn" onclick="decidirMesesFechados(false)">Deixar como estava</button>
+    </div>
+    <p class="muted" style="margin:10px 0 0;font-size:.8rem">Se deixar, a diferença aparece no mês atual como "Mudanças em meses já fechados".</p>`, { showFooter: false });
+}
+function decidirMesesFechados(atualizar) {
+  const l = mesesMudados();
+  if (l.length) {
+    if (atualizar) {
+      // do primeiro que mudou em diante: a ponte de cada mês parte do anterior
+      const ts = Object.keys(db.fechamentos).map(k => { const [y, m] = k.split('-').map(Number); return y * 12 + m; }).filter(t => t >= l[0].t).sort((a, b) => a - b);
+      ts.forEach(criarRetrato);
+    } else l.forEach(x => { retratoDe(x.y, x.m).aceito = x.marca; });
+  }
+  modal.close();
+  saveDB();
+  renderAll();
+  toast(atualizar ? 'Meses fechados atualizados' : 'História mantida como estava', 'success');
+}
+function fecharMesAgora(y, m) {
+  const t = y * 12 + m;
+  if (t >= tHojeAbs()) return;
+  fecharMesesPendentes(t);
+  saveDB();
+  renderAll();
+  toast(`${nomeMes(t)} fechado`, 'success');
+}
+// Linha de situação do mês (fim da ponte e no Anual)
+function situacaoMesHTML(y, m) {
+  const t = y * 12 + m, ini = primeiroMesPatrimonio(), f = retratoDe(y, m), btn = (txt, fn) => `<button type="button" class="link-btn" onclick="event.stopPropagation(); ${fn}">${txt}</button>`;
+  if (f) return `<p class="pt-n">${mesesMudados().some(x => x.t === t) ? `Este mês mudou depois de fechado. ${btn('Rever', 'reverMesesFechados()')}` : `Mês fechado em ${f.em.split('-').reverse().join('/')}.`}</p>`;
+  if (ini == null || t < ini || t >= tHojeAbs()) return '';
+  const [ys, ms] = ymDe(t + 1);
+  return `<p class="pt-n">Fecha sozinho em ${String(DIA_FECHA_MES).padStart(2, '0')}/${String(ms + 1).padStart(2, '0')}. ${btn('Fechar agora', `fecharMesAgora(${y}, ${m})`)}</p>`;
+}
+window.reverMesesFechados = reverMesesFechados;
+window.decidirMesesFechados = decidirMesesFechados;
+window.fecharMesAgora = fecharMesAgora;
 // Hoje no mês atual; fim do mês nos outros.
 function getPatrimonio(y, m) { return patrimonioDetalhe(y, m).total; }
 
@@ -8305,8 +8614,14 @@ function getPatrimonio(y, m) { return patrimonioDetalhe(y, m).total; }
 function ponteDoMes(y, m) {
   const t = y * 12 + m, h = new Date(), anc = getSaldoAnchor();
   if (anc._default || t <= anc.ay * 12 + anc.am || t > h.getFullYear() * 12 + h.getMonth()) return null;
-  const ya = Math.floor((t - 1) / 12), ma = (t - 1) % 12;
-  const de = patrimonioDetalhe(ya, ma), ate = patrimonioDetalhe(y, m), d = getMonthData(y, m);
+  const ya = Math.floor((t - 1) / 12), ma = (t - 1) % 12, fechado = retratoDe(y, m), antes = retratoDe(ya, ma);
+  if (fechado) {   // v104: a ponte guardada no retrato
+    const g = fechado.ponte;
+    return g ? { y, m, de: { y: ya, m: ma, total: g.de }, ate: { total: fechado.patrimonio }, entradas: fechado.entradas, gastos: fechado.gastos, resultado: fechado.entradas - fechado.gastos,
+      investido: fechado.guardado, linhas: g.linhas, total: fechado.patrimonio - g.de, atual: false } : null;
+  }
+  let de = patrimonioVivo(ya, ma);
+  const ate = patrimonioVivo(y, m), d = getMonthData(y, m);
   const soma = l => (l || []).filter(i => diaNoMes(i, y, m) <= ate.dia).reduce((a, i) => a + i.value, 0);
   const entradas = soma(d.income), gastos = soma(d.items), linhas = [];
   const add = (tipo, nome, valor) => { if (Math.abs(valor) >= 0.005) linhas.push({ tipo, nome, valor }); };
@@ -8319,7 +8634,11 @@ function ponteDoMes(y, m) {
     const mk = pontosDaClasse(c).some(x => x.tipo === 'mercado' && x.t === t);
     add('guardado', c.label, guardado);
     let resto = dif - guardado;
-    if (mk) {
+    if (ehDolar(c)) {   // v104: em dólar, o que não é acerto nem rendimento informado é a variação do dólar
+      const ac = conf.filter(x => x.r.motivo !== 'guardado' && Number.isFinite(x.r.antes)).reduce((a, x) => a + x.a.value - x.r.antes, 0);
+      const rd = pontosDaClasse(c).filter(x => x.tipo === 'mercado' && x.t === t && Number.isFinite(x.antes)).reduce((a, x) => a + x.value - x.antes, 0);
+      add('acerto', c.label, ac); rendimento += rd; add('cambio', c.label, resto - ac - rd);
+    } else if (mk) {
       const ac = conf.filter(x => x.r.motivo !== 'guardado' && Number.isFinite(x.r.antes)).reduce((a, x) => a + x.a.value - x.r.antes, 0);
       add('acerto', c.label, ac); rendimento += resto - ac;
     } else add('acerto', c.label, resto);
@@ -8327,14 +8646,21 @@ function ponteDoMes(y, m) {
   add('rendimento', '', rendimento);
   getContas().forEach(c => {
     const caixa = getFluxosConta(y, m, c.id).filter(f => f.dia <= ate.dia).reduce((a, f) => a + f.valor, 0);
-    const dif = getContaExibida(y, m, c.id) - getSaldoAcumulado(ya, ma, undefined, c.id) - caixa;
+    const dif = contaViva(y, m, c.id) - getSaldoAcumulado(ya, ma, undefined, c.id) - caixa;
     const pr = primeiraAncoraConta(c);
     // conta que começou a ser acompanhada neste mês (ou depois): o que veio antes já está no saldo informado
     add(pr.ay * 12 + pr.am >= t ? 'inicio' : 'acerto', c.nome, dif);
   });
   add('devolver', '', de.devolver - ate.devolver);
-  const resultado = entradas - gastos, total = ate.total - de.total;
-  add('outros', '', total - resultado - linhas.reduce((a, l) => a + l.valor, 0));   // ex.: resgate maior que o aplicado
+  const resultado = entradas - gastos;
+  add('outros', '', ate.total - de.total - resultado - linhas.reduce((a, l) => a + l.valor, 0));   // ex.: resgate maior que o aplicado
+  if (antes) {   // v104: parte do retrato; o que mudou no passado desde então tem linha própria
+    let dif = de.total - antes.patrimonio;
+    contasNovasDesde(antes, ya, ma).forEach(n => { add('nova', n.nome, n.valor); dif -= n.valor; });
+    if (Math.abs(dif) >= 0.015) add('mudou', '', dif);
+    de = patrimonioDetalhe(ya, ma);
+  }
+  const total = ate.total - de.total;
   return { y, m, de, ate, entradas, gastos, resultado, investido: d.investido - ate.agendado, linhas, total, atual: ehMesAtual(y, m) };
 }
 
@@ -8956,7 +9282,7 @@ function renderAnual() {
     // "Em conta" só a partir do ponto de partida; antes disso mostra "—".
     const contaCell = saldoAnchorCmp(currentYear, i) < 0
       ? `<td class="muted">—</td>`
-      : (c => `<td class="${c >= 0 ? 'pos' : 'neg'}" style="font-weight:600">${fmt(c)}</td>`)(getSaldoAcumulado(currentYear, i));
+      : (c => `<td class="${c >= 0 ? 'pos' : 'neg'}" style="font-weight:600">${fmt(c)}</td>`)(contaFimDoMes(currentYear, i));
     return `<tr class="${proj ? 'anual-proj' : ''}">
       <td>${monthsFull[i]}${proj ? ' <span class="proj-tag">projeção</span>' : ''}</td>
       <td class="neg">${fmt(d.gastos)}</td>
@@ -8971,7 +9297,7 @@ function renderAnual() {
   const totSaldo = totE - totG;
   const celConta = (i, extra = '') => saldoAnchorCmp(currentYear, i) < 0
     ? `<td class="muted">—</td>`
-    : (c => `<td class="${c >= 0 ? 'pos' : 'neg'}" style="font-weight:600${extra}">${fmt(c)}</td>`)(getSaldoAcumulado(currentYear, i));
+    : (c => `<td class="${c >= 0 ? 'pos' : 'neg'}" style="font-weight:600${extra}">${fmt(c)}</td>`)(contaFimDoMes(currentYear, i));
   const temProj = lim < 11;
   const rotReal = lim < 0 ? '' : lim >= 11 ? `Total ${currentYear}` : `Realizado (jan–${months[lim].toLowerCase()})`;
   const cheioG = totG + projG, cheioE = totE + projE, cheioI = totI + projI, cheioS = cheioE - cheioG;
@@ -9337,6 +9663,7 @@ function renderInvestClasses(cart) {
         <div class="method-row-meta">${fmt(cart.porClasse[c.id] || 0)} aplicados${c.ancora && c.ancora.date ? ` · conferido em ${c.ancora.date.split('-').reverse().join('/')}` : safeNum(c.opening, 0) > 0 ? ` · inclui ${fmt(c.opening)} de saldo inicial` : ''}${(db.goals || []).some(g => g.classe === c.id) ? ' · 🎯 caixinha de meta' : ''}</div>
       </div>
       <div class="method-row-actions">
+        <button class="btn-icon" title="Corrigir o valor de hoje" onclick="corrigirValorClasse(${jsArg(c.id)})">R$</button>
         <button class="btn-icon" title="Editar" onclick="openInvestClassModal(${jsArg(c.id)})">✎</button>
         <button class="btn-icon" title="Excluir" onclick="deleteInvestClass(${jsArg(c.id)})">✕</button>
       </div>
@@ -9354,6 +9681,8 @@ function openInvestClassModal(id) {
     <div class="input-group"${atual && !(safeNum(atual.opening, 0) > 0) ? ' style="display:none"' : ''}><label>${atual ? 'Já tinha aplicado antes de usar o app (saldo inicial)' : 'Quanto já tem nela hoje (opcional)'}</label>
       <input id="icOpening" type="text" inputmode="decimal" placeholder="0,00" value="${atual && safeNum(atual.opening, 0) > 0 ? escapeHtml(fmtInput(atual.opening)) : ''}">
       <small class="muted" style="display:block;margin-top:4px;font-size:0.75rem">Entra no patrimônio, mas não conta como aporte de nenhum mês — não sai da sua conta nem mexe no resultado do mês.</small></div>
+    <div class="input-group"><label for="icMoeda">Moeda</label><select id="icMoeda"><option value="">Real (R$)</option><option value="USD" ${atual && atual.moeda === 'USD' ? 'selected' : ''}>Dólar (US$)</option></select>
+      <small class="muted" style="display:block;margin-top:4px;font-size:0.75rem">Em dólar: você guarda em reais (o que sai da conta), o app converte pela cotação do dia e informa o valor em US$.</small></div>
     <label style="display:flex;gap:10px;align-items:flex-start;font-size:0.9rem;cursor:pointer;margin-top:4px">
       <input id="icReserve" type="checkbox" ${atual && atual.reserve ? 'checked' : ''} style="margin-top:3px">
       <span>É minha <strong>reserva de emergência</strong><br><span class="muted" style="font-size:0.8rem">Dinheiro guardado para imprevistos. A Início mostra quantos meses de gastos ele cobre.</span></span>
@@ -9367,11 +9696,13 @@ function openInvestClassModal(id) {
       if (dup) { toast('Já existe uma classe com esse nome', 'error'); return false; }
       const color = document.getElementById('icColor').value;
       const reserve = document.getElementById('icReserve').checked;
+      const moeda = document.getElementById('icMoeda').value === 'USD' ? 'USD' : null;
       const openingRaw = document.getElementById('icOpening').value.trim();
       const opening = openingRaw ? parseMoneyBR(openingRaw) : 0;
       if (!Number.isFinite(opening) || opening < 0) { toast('Saldo inicial inválido, ex.: 12.000,00', 'error'); return false; }
       if (atual) {
         atual.label = label; atual.color = color; atual.reserve = reserve;
+        if (moeda) atual.moeda = moeda; else delete atual.moeda;
         if (opening > 0) { if (!(safeNum(atual.opening, 0) > 0)) atual.openingDate = todayISO(); atual.opening = opening; }
         else { delete atual.opening; delete atual.openingDate; }
       } else {
@@ -9379,9 +9710,9 @@ function openInvestClassModal(id) {
           .replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'classe';
         let novo = base, i = 2;
         while (getInvestClasses().some(c => c.id === novo) || novo === 'withdrawals') novo = `${base}-${i++}`;
-        const nova = { id: novo, label, color, reserve };
+        const nova = { id: novo, label, color, reserve, ...(moeda ? { moeda } : {}) };
         db.investClasses.push(nova);
-        if (opening > 0) somarJaGuardado(nova, opening);   // v90: ponto de partida hoje
+        if (opening > 0) somarJaGuardado(nova, opening);   // v90: ponto de partida hoje (em dólar, o valor digitado é em reais)
       }
       saveDB();
       rebuildInvestClassDropdowns();
@@ -12172,11 +12503,11 @@ function renderProfitability() {
       ? `<span class="cart-desvio ${Math.abs(desvio) < 1 ? 'ok' : desvio > 0 ? 'acima' : 'abaixo'}">${Math.abs(desvio) < 1 ? 'no alvo' : (desvio > 0 ? '+' : '−') + pctFmt(Math.abs(desvio)).replace('%', ' p.p.')}</span>` : '';
     const provC = prov.porClasse[c.id] || 0;
     const sub = [
-      p.informado ? `informado em ${p.data.split('-').reverse().slice(0, 2).join('/')}` : 'vale o que foi aplicado',
+      p.informado ? `${p.pelaCotacao ? 'cotação de' : 'informado em'} ${p.data.split('-').reverse().slice(0, 2).join('/')}` : 'vale o que foi aplicado',
       provC > 0 ? `proventos 12m ${fmt(provC)}` : ''
     ].filter(Boolean).join(' · ');
     return `<tr>
-      <td><span class="method-row-dot" style="background:${safeColor(c.color)}"></span>${escapeHtml(c.label)}<div class="cart-sub">${sub}</div></td>
+      <td><span class="method-row-dot" style="background:${safeColor(c.color)}"></span>${escapeHtml(c.label)}<div class="cart-sub">${p.usd != null ? fmtUSD(p.usd) + ' · ' : ''}${sub}</div></td>
       <td class="table-num">${fmt(p.aplicado)}</td>
       <td class="table-num">${fmt(p.mercado)}</td>
       <td class="table-num ${rCls(r)}">${p.informado ? sinal(r) + (p.aplicado > 0 ? `<div class="cart-sub">${(r >= 0 ? '+' : '−') + pctFmt(Math.abs(r / p.aplicado * 100))}</div>` : '') : '—'}</td>
@@ -12214,7 +12545,7 @@ function renderProfitability() {
         <div class="ytd-sub">${cm.temMercado && rendPct != null ? `${rend >= 0 ? '+' : '−'}${pctFmt(Math.abs(rendPct))} sobre o aplicado` : 'vale hoje − aplicado'}</div>
       </div>
     </div>
-    ${legadoNota}
+    ${legadoNota}${cotacaoHTML()}
     <div class="table-wrap">
       <table class="cart-table">
         <thead><tr><th>Classe</th><th class="table-num-header">Aplicado</th><th class="table-num-header">Vale hoje</th><th class="table-num-header">Rendimento</th><th class="table-num-header">Na carteira</th></tr></thead>
@@ -12236,6 +12567,7 @@ function renderProfitability() {
       : 'Dividendos, JCP e juros entram em <strong>Adicionar → Entrada</strong>, marcados como provento.'}</p>
   `;
   if (typeof agendarIndices === 'function') agendarIndices(cm);   // v77
+  agendarCambio();   // v104
 }
 function calcRebalance() {
   const out = document.getElementById('rebalOut');
@@ -12525,7 +12857,7 @@ function renderHomeHero() {
       : `No fim de ${mes}: ${fmt(fimMes)}${faturaAVencer > 0 ? ` — depois de pagar ${fmt(faturaAVencer)} de fatura` : ''}`;
   } else {
     const t = currentYear * 12 + currentMonth - 1;
-    const inicio = cmp === 0 ? anchor.valor : getSaldoAcumulado(Math.floor(t / 12), t % 12);
+    const inicio = cmp === 0 ? anchor.valor : contaFimDoMes(Math.floor(t / 12), t % 12);
     const varMes = amount - inicio;
     context = `${fmt(inicio)} no início de ${mes} ${varMes >= 0 ? '+' : '−'} ${fmt(Math.abs(varMes))} no mês`;
   }
@@ -12686,6 +13018,9 @@ function ponteHTML(y, m) {
     guardado: n => [`Já estava guardado em ${escapeHtml(n)}`, 'passou a ser contado neste mês'],
     inicio: n => [`Já contado no saldo de ${escapeHtml(n)}`, 'lançamentos de antes do saldo que você informou'],
     devolver: () => ['Dinheiro a devolver', 'entrou ou saiu do que talvez você devolva'],
+    cambio: n => [`Variação do dólar em ${escapeHtml(n)}`, 'pela cotação do fim do mês'],
+    nova: n => [`Conta nova: ${escapeHtml(n)}`, 'o saldo passou a ser acompanhado neste mês'],
+    mudou: () => ['Mudanças em meses já fechados', 'algo do passado foi editado depois do fechamento'],
     outros: () => ['Outras diferenças', 'resgate maior do que o app tinha como aplicado']
   };
   const lin = (nome, sub, v) => `<div class="pt-l"><div>${nome}${sub ? `<small>${sub}</small>` : ''}</div><b class="${cls(v)}">${sinal(v)}</b></div>`;
@@ -12700,7 +13035,7 @@ function ponteHTML(y, m) {
     ${lin(`Resultado do mês${p.atual ? ' até hoje' : ''}`, `<span class="pt-u">entrou ${fmt(p.entradas)}</span> · <span class="pt-u">gastou ${fmt(p.gastos)}</span>`, r)}
     ${p.linhas.map(l => { const [n, s] = NOME[l.tipo](l.nome); return lin(n, s, l.valor); }).join('')}
     <div class="pt-l pt-t pt-f"><div>Patrimônio ${p.atual ? 'hoje' : `no fim de ${monthsFull[m].toLowerCase()}`}</div><b>${fmt(p.ate.total)}</b></div>
-    ${nota ? `<p class="pt-n">${nota}</p>` : ''}</div>`;
+    ${nota ? `<p class="pt-n">${nota}</p>` : ''}${situacaoMesHTML(y, m)}</div>`;
 }
 function renderMoneyPanel(cur) {
   const mes = monthsFull[currentMonth].toLowerCase();
@@ -12772,8 +13107,8 @@ function renderMoneyPanel(cur) {
       <div class="money-bar" role="img" aria-label="Conta ${Math.round(pct(conta))}%, reserva ${Math.round(pct(cart.reserva))}%, investimentos ${Math.round(pct(cart.investimentos))}%">
         ${seg(conta, 'var(--primary)')}${temReserva ? seg(cart.reserva, corReserva) : ''}${seg(cart.investimentos, 'var(--accent)')}
       </div>
-      ${linha('var(--primary)', 'Em conta', conta, contaSub, getContas().length > 1
-        ? `<div class="money-contas">${getContas().map(c => { const v = getContaExibida(currentYear, currentMonth, c.id);
+      ${linha('var(--primary)', 'Em conta', conta, contaSub, det.contas.length > 1
+        ? `<div class="money-contas">${det.contas.map(c => { const v = c.valor;
             return `<span><i style="background:${safeColor(c.cor)}"></i>${escapeHtml(c.nome)} <b class="${v < 0 ? 'neg' : ''}">${fmt(v)}</b></span>`; }).join('')}</div>` : '', conta < 0)}
       ${temReserva ? linha(corReserva, 'Reserva de emergência', cart.reserva, reservaSub,
           cart.reserva > 0 && gastoMedio > 0
@@ -15755,7 +16090,7 @@ function compararComIndices() {
   let ini = null, fimMax = null, foraSemMercado = 0, foraPoucoTempo = 0;
   getInvestClasses().forEach(c => {
     const p = cm.porClasse[c.id];
-    if (!p || p.aplicado <= 0) return;
+    if (!p || p.aplicado <= 0 || ehDolar(c)) return;   // v104: em dólar não compara com CDI
     if (!p.informado || !isoDay(p.data)) { foraSemMercado++; return; }
     const fim = parseLocalDate(isoDay(p.data)), tMk = fim.getFullYear() * 12 + fim.getMonth(), diaMk = fim.getDate();
     let ap = 0, xc = 0, xi = 0, iniC = null;
@@ -16386,10 +16721,10 @@ function aDevolverEm(y, m) {
 function abrirConferirSaldos(sugestao) {   // 'acerto' = a diferença não é rendimento (ex.: devolveu dinheiro)
   const now = new Date(), Y = now.getFullYear(), M = now.getMonth(), D = now.getDate();
   const contas = getContas(), classes = getInvestClasses();
-  const linha = (id, cor, nome, valor, sub, extra = '') => `
-    <div class="conferir-linha" data-atual="${valor}">
+  const linha = (id, cor, nome, valor, sub, extra = '', usd = false) => `
+    <div class="conferir-linha" data-atual="${valor}"${usd ? ' data-usd="1"' : ''}>
       <div class="nome"><span class="method-row-dot" style="background:${safeColor(cor)}"></span><span>${escapeHtml(nome)}</span></div>
-      <div class="noapp">no app: ${fmt(valor)}${sub ? ` · ${sub}` : ''} <span class="conferir-dif"></span></div>
+      <div class="noapp">no app: ${usd ? fmtUSD(valor) : fmt(valor)}${sub ? ` · ${sub}` : ''} <span class="conferir-dif"></span></div>
       <input id="${id}" type="text" inputmode="decimal" value="${escapeHtml(fmtInput(valor))}" aria-label="Quanto tem hoje em ${escapeHtml(nome)}">${extra}
     </div>`;
   // v102: o que é a diferença num investimento — rendimento não mexe no aplicado
@@ -16404,8 +16739,8 @@ function abrirConferirSaldos(sugestao) {   // 'acerto' = a diferença não é re
       <h4>Contas</h4>
       ${contas.map(c => linha('cfC_' + c.id, c.cor, c.nome, Math.round(getSaldoAcumulado(Y, M, D, c.id) * 100) / 100)).join('')}
       <h4 id="cfInvestimentos">Investimentos e dinheiro guardado</h4>
-      ${classes.map(c => { const v = classeHoje(c).valor, pt = pontoDaClasse(c, Y * 12 + M);
-        return linha('cfI_' + c.id, c.color, c.label, v, pt ? `informado em ${pt.date.split('-').reverse().slice(0, 2).join('/')}` : (c.reserve ? 'reserva' : ''), tipoDif(c, v)); }).join('')}
+      ${classes.map(c => { const h = classeHoje(c), v = h.usd != null ? h.usd : h.valor, pt = pontoDaClasse(c, Y * 12 + M);
+        return linha('cfI_' + c.id, c.color, c.label + (h.usd != null ? ' (US$)' : ''), v, h.usd != null ? `≈ ${fmt(h.valor)}` : pt ? `informado em ${pt.date.split('-').reverse().slice(0, 2).join('/')}` : (c.reserve ? 'reserva' : ''), tipoDif(c, v), h.usd != null); }).join('')}
       <button type="button" class="link-btn" style="margin-top:8px" onclick="conferirNovoLugar()">+ Tenho dinheiro em outro lugar</button>
       <h4>Talvez tenha que devolver</h4>
       ${abertos.length ? abertos.map(x => `
@@ -16431,7 +16766,7 @@ function abrirConferirSaldos(sugestao) {   // 'acerto' = a diferença não é re
     const upd = () => {
       const v = parseMoneyBR(inp.value), d = Number.isFinite(v) ? v - atual : 0, mudou = Math.abs(d) >= 0.005;
       l.classList.toggle('mudou', mudou);
-      dif.textContent = mudou ? `→ ${d > 0 ? '+' : '−'}${fmt(Math.abs(d))}` : '';
+      dif.textContent = mudou ? `→ ${d > 0 ? '+' : '−'}${l.dataset.usd ? fmtUSD(Math.abs(d)) : fmt(Math.abs(d))}` : '';
       if (tipo && !escolheu) tipo.value = sugestao !== 'acerto' && Math.abs(d) <= atual * 0.15 ? 'rendimento' : 'acerto';   // sugestão; a pessoa decide
     };
     inp.addEventListener('input', upd);
@@ -16453,7 +16788,7 @@ function salvarConferencia() {
     }
   }
   for (const c of getInvestClasses()) {
-    const v = readMoney('cfI_' + c.id), atual = classeHoje(c).valor;
+    const h = classeHoje(c), v = readMoney('cfI_' + c.id), atual = h.usd != null ? h.usd : h.valor;   // v104: em dólar, US$
     if (Math.abs(v - atual) < 0.005) continue;
     informarValorClasse(c, v, atual > 0.004 ? (document.getElementById('cfT_' + c.id) || {}).value || 'acerto' : 'guardado');
     mudou++;
@@ -16679,10 +17014,10 @@ window.conferirNovoLugar = conferirNovoLugar;
         const conhecido = pm != null && t >= pm, partes = [];
         if (!conhecido) partes.push('Em conta: antes do primeiro saldo que você informou.');
         else if (t === tHoje) partes.push(`Em conta hoje: <strong>${fmt(getContaExibida(y, i))}</strong> · no fim do mês: ${fmt(getSaldoAcumulado(y, i))}`);
-        else partes.push(`Em conta no fim do mês${proj ? ' (previsto)' : ''}: <strong>${fmt(getSaldoAcumulado(y, i))}</strong>`);
+        else partes.push(`Em conta no fim do mês${proj ? ' (previsto)' : ''}: <strong>${fmt(contaFimDoMes(y, i))}</strong>`);
         if (conhecido && !proj) partes.push(t === tHoje ? `Patrimônio hoje: <strong>${fmt(patrimonioHoje())}</strong>` : `Patrimônio no fim do mês: <strong>${fmt(getPatrimonio(y, i))}</strong>`);
-        const ponte = proj ? '' : ponteHTML(y, i);   // v101: os acertos já aparecem nela
-        if (!ponte) ac.filter(a => a.t === t).forEach(a => partes.push(a.motivo === 'guardado'
+        const ponte = proj ? '' : ponteHTML(y, i) || situacaoMesHTML(y, i);   // v101: os acertos já aparecem nela
+        if (proj || !ponteDoMes(y, i)) ac.filter(a => a.t === t).forEach(a => partes.push(a.motivo === 'guardado'
           ? `Já estava guardado em ${escapeHtml(a.nome)} (${ddmm(a.data)}): <span class="pos">${sinal(a.ajuste)}</span>`
           : `Acerto da conferência de ${ddmm(a.data)} em ${escapeHtml(a.nome)}: <span class="${a.ajuste < 0 ? 'neg' : 'pos'}">${sinal(a.ajuste)}</span>`));
         if (proj) partes.push('Projeção: só fixos, parcelas e rendas que se repetem.');
@@ -17180,6 +17515,7 @@ window.desfazerRealizada = desfazerRealizada;
         : 'valor aplicado — informe quanto vale hoje para ver quanto rendeu'}</div>
       ${(dv => dv > 0.004 ? `<div class="iv-s">Inclui ${fmt(dv)} que talvez você tenha que devolver — fica fora do seu patrimônio.</div>` : '')(typeof aDevolverInvestido === 'function' ? aDevolverInvestido() : 0)}
       <div class="iv-acoes"><button type="button" class="btn primary" onclick="openMercadoModal()">Atualizar valores</button></div>
+      ${cotacaoHTML()}
     </div>`;
   }
 
@@ -17194,14 +17530,15 @@ window.desfazerRealizada = desfazerRealizada;
     const linha = x => {
       const { c, p, meta } = x, id = jsArg(c.id), r = p.mercado - p.aplicado;
       const peso = cm.mercado > 0 ? p.mercado / cm.mercado * 100 : 0, alvo = safeNum(c.target, 0);
-      const sub = [`${pct1(peso)} da carteira`, alvo > 0 ? `alvo ${pct1(alvo)}` : '', p.informado && Math.abs(r) >= 0.005 ? `<span class="${r >= 0 ? 'pos' : 'neg'}">${sinal(r)}</span>` : ''].filter(Boolean).join(' · ');
+      const sub = [p.usd != null ? fmtUSD(p.usd) : '', `${pct1(peso)} da carteira`, alvo > 0 ? `alvo ${pct1(alvo)}` : '', p.informado && Math.abs(r) >= 0.005 ? `<span class="${r >= 0 ? 'pos' : 'neg'}">${sinal(r)}</span>` : ''].filter(Boolean).join(' · ');
       const mi = meta && typeof metaInfo === 'function' ? metaInfo(meta) : null;
       const dvC = typeof aDevolverNaClasse === 'function' ? aDevolverNaClasse(c.id) : 0;   // v91
       const tags = (c.reserve ? '<span class="iv-tag">reserva</span>' : '') + (mi ? `<span class="iv-tag meta">🎯 ${Math.round(mi.pct)}%</span>` : '') + (dvC > 0.004 ? '<span class="iv-tag dev">talvez devolva</span>' : '');
       let det = '';
       if (aberta === c.id) {
         const partes = [`Aplicado: <strong>${fmt(p.aplicado)}</strong>`];
-        partes.push(p.informado ? `Vale hoje: <strong>${fmt(p.mercado)}</strong> (informado em ${ddmm(p.data)})` : 'Sem rendimento informado: vale o que foi aplicado.');
+        if (p.usd != null) partes.push(`Em dólar: <strong>${fmtUSD(p.usd)}</strong>`);
+        partes.push(p.informado ? `Vale hoje: <strong>${fmt(p.mercado)}</strong> (${p.pelaCotacao ? 'pela cotação de' : 'informado em'} ${ddmm(p.data)})` : 'Sem rendimento informado: vale o que foi aplicado.');
         if (c.ancora && c.ancora.date) partes.push(`${c.ancora.motivo === 'guardado' ? 'Já estava guardado' : 'Conferido'} em ${c.ancora.date.split('-').reverse().join('/')}`);
         if (alvo > 0) { const d = peso - alvo; partes.push(`Alvo ${pct1(alvo)} · está em ${pct1(peso)} (${Math.abs(d) < 1 ? 'no alvo' : `${d > 0 ? '+' : '−'}${Math.abs(d).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} p.p.`})`); }
         if (c.reserve) partes.push(coberturaReserva(cm.reserva, h.getFullYear(), h.getMonth()).texto);
@@ -17209,7 +17546,7 @@ window.desfazerRealizada = desfazerRealizada;
         if (mi) partes.push(`Meta <strong>${escapeHtml(meta.name)}</strong>: ${escapeHtml(mi.frase)}`);
         if (dvC > 0.004) partes.push(`Talvez tenha que devolver: <strong>${fmt(dvC)}</strong> — está aqui, mas fica fora do seu patrimônio.`);
         det = `<div class="iv-det" onclick="event.stopPropagation()">${partes.join('<br>')}
-          <div class="iv-acoes"><button type="button" class="btn primary" onclick="ivGuardar(${id})">Guardar</button><button type="button" class="btn" onclick="openInvestClassModal(${id})">Editar</button><button type="button" class="btn" onclick="deleteInvestClass(${id})">Excluir</button></div></div>`;
+          <div class="iv-acoes"><button type="button" class="btn primary" onclick="ivGuardar(${id})">Guardar</button><button type="button" class="btn" onclick="corrigirValorClasse(${id})">Corrigir valor</button><button type="button" class="btn" onclick="openInvestClassModal(${id})">Editar</button><button type="button" class="btn" onclick="deleteInvestClass(${id})">Excluir</button></div></div>`;
       }
       return `<div class="iv-cl" role="button" tabindex="0" onclick="ivAbrirClasse(${id})" onkeydown="if(event.key==='Enter') ivAbrirClasse(${id})">
         <div class="iv-cl-top"><span class="method-row-dot" style="background:${safeColor(c.color)}"></span><span class="iv-cl-nome">${escapeHtml(c.label)}</span>${tags}<span class="iv-cl-val">${fmt(p.mercado)}</span></div>
@@ -18428,10 +18765,9 @@ button.ios-mini { cursor: pointer; }
   function homeHTML() {
     const Y = currentYear, M = currentMonth, mes = monthsFull[M].toLowerCase(), cur = getMonthData(Y, M);
     const agoraT = new Date().getFullYear() * 12 + new Date().getMonth();
-    const det = patrimonioDetalhe(Y, M), aMerc = det.carteira.aMercado, dev = det.devolver, patr = det.total;   // v101: fonte única
-    const vCl = id => det.carteira.porClasse[id] || 0;
-    const contas = getContas().map(c => ({ c, v: getContaExibida(Y, M, c.id) }));
-    const classes = getInvestClasses().map(c => ({ c, v: vCl(c.id) })).filter(x => x.v > 0.004 || x.c.reserve).sort((a, b) => b.v - a.v);
+    const det = patrimonioDetalhe(Y, M), dev = det.devolver, patr = det.total;   // v101: fonte única
+    const contas = det.contas.map(c => ({ c, v: c.valor }));
+    const classes = det.classes.filter(x => x.v > 0.004 || x.c.reserve).sort((a, b) => b.v - a.v);
     const partes = contas.map(x => ({ v: x.v, cor: x.c.cor })).concat(classes.map(x => ({ v: x.v, cor: x.c.color })));
     const base = partes.reduce((a, x) => a + Math.max(0, x.v), 0) || 1;
     const barra = partes.filter(x => x.v > 0).map(x => `<span style="flex:${(x.v / base).toFixed(4)};background:${escura(x.cor) ? 'var(--text)' : safeColor(x.cor)}"></span>`).join('');
@@ -18442,7 +18778,7 @@ button.ios-mini { cursor: pointer; }
       <div class="ios-card ios-hero" role="button" tabindex="0" onclick="navTo('investimentos')">
         <div class="ios-l">Patrimônio líquido</div><div class="ios-v">${fmt(patr)}</div>
         ${barra ? `<div class="ios-barra">${barra}</div>` : ''}
-        <div class="ios-s">${det.fatura > 0.004 ? `Já sem ${fmt(det.fatura)} de fatura em aberto · ` : ''}${dev > 0 ? `Sem os ${fmt(dev)} que talvez você devolva · ` : ''}${Y * 12 + M === agoraT ? 'hoje' : `fim de ${mes}`}${aMerc ? '' : ''}</div>
+        <div class="ios-s">${det.fatura > 0.004 ? `Já sem ${fmt(det.fatura)} de fatura em aberto · ` : ''}${dev > 0 ? `Sem os ${fmt(dev)} que talvez você devolva · ` : ''}${Y * 12 + M === agoraT ? 'hoje' : `fim de ${mes}`}</div>
       </div><div class="ios-card" role="button" tabindex="0" style="margin-top:12px;padding:14px 18px;cursor:pointer" onclick="openLivreModal()" onkeydown="if(event.key==='Enter') openLivreModal()">${livre}</div>${avisos()}`;
 
     // Contas: cada conta e cada caixinha/investimento
@@ -18455,7 +18791,8 @@ button.ios-mini { cursor: pointer; }
     const linhasCl = classes.map(({ c, v }) => {
       const cob = c.reserve ? coberturaReserva(v, Y, M) : null;
       const sub = c.reserve ? (cob.meses ? `reserva · cobre ${cob.meses.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} meses` : 'reserva de emergência') : ((pt => pt ? `informado em ${pt.date.split('-').reverse().slice(0, 2).join('/')}` : 'investimento')(pontoDaClasse(c, Y * 12 + M)));
-      return linha(av(c.label, c.color), esc(c.label), sub, fmt(v), null, "navTo('investimentos')");
+      const usd = det.carteira.dolares && det.carteira.dolares[c.id];   // v104
+      return linha(av(c.label, c.color), esc(c.label), usd != null ? `${fmtUSD(usd)} · ${sub}` : sub, fmt(v), null, "navTo('investimentos')");
     }).join('');
     const linhaDev = dev > 0 ? linha(av('↩', '#8E8E93'), 'Talvez tenha que devolver', typeof ondeDevolver === 'function' ? ondeDevolver(Y, M) : '', '−' + fmt(dev), null, 'abrirConferirSaldos()') : '';
     const graf = linha(`<span class="ios-av" style="--c:var(--text-muted)"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round"><path d="M5 20V12"/><path d="M12 20V5"/><path d="M19 20v-9"/></svg></span>`, 'Ver gráficos', 'Por conta e evolução do patrimônio', null, null, "iosGraficos()");
@@ -18740,7 +19077,7 @@ button.ios-mini { cursor: pointer; }
   function serie(id) {   // v102: cada mês pelo último valor informado até ali (a mesma regra do topo)
     const h = new Date(), tH = h.getFullYear() * 12 + h.getMonth(), out = [];
     for (let t = tH - meses + 1; t <= tH; t++) {
-      const c = carteiraEm(Math.floor(t / 12), t % 12), fl = getMonthData(Math.floor(t / 12), t % 12);
+      const c = t === tH ? carteiraEm(Math.floor(t / 12), t % 12) : patrimonioDetalhe(Math.floor(t / 12), t % 12).carteira, fl = getMonthData(Math.floor(t / 12), t % 12);
       out.push({ t, v: id ? (c.porClasse[id] || 0) : c.total, fluxo: id ? ((fl.porClasse || {})[id] || 0) : fl.investido });
     }
     return out;
@@ -18764,7 +19101,7 @@ button.ios-mini { cursor: pointer; }
     const topo = `<div class="ios-card ios-hero"><div class="ios-l">Valor atual</div><div class="ios-v">${fmt(cm.mercado)}</div>
       <div class="ios-s">${temM ? `aplicado ${fmt(cm.aplicado)} · <span class="${rend >= 0 ? 'pos' : 'neg'}">${sinal(rend)}${cm.aplicado > 0 ? ` (${(rend >= 0 ? '+' : '−') + pct1(Math.abs(rend / cm.aplicado * 100))})` : ''}</span> de rendimento` : 'valor aplicado — informe quanto vale hoje para ver quanto rendeu'}</div>
       ${typeof aDevolverInvestido === 'function' && aDevolverInvestido() > 0.004 ? `<div class="ios-s" style="margin-top:4px">Inclui ${fmt(aDevolverInvestido())} que talvez você tenha que devolver.</div>` : ''}
-      <div class="ios-acoes2"><button type="button" class="ios-pill on" onclick="openMercadoModal()">Atualizar valores</button></div></div>`;
+      <div class="ios-acoes2"><button type="button" class="ios-pill on" onclick="openMercadoModal()">Atualizar valores</button></div>${cotacaoHTML()}</div>`;
     const chips = `<div class="ios-chips"><button type="button" class="ios-pill${sel ? '' : ' on'}" onclick="ivIosSel(null)">Todos</button>${vivas.map(x => `<button type="button" class="ios-pill${sel === x.c.id ? ' on' : ''}" onclick="ivIosSel(${jsArg(x.c.id)})">${esc(x.c.label)}</button>`).join('')}</div>`;
     const evol = `<div class="ios-sec">Evolução</div>${chips}<div class="ios-card ios-graf">
       <div class="ios-graf-l">${esc(nomeSel)}</div><div class="ios-graf-v">${fmt(fim)}</div>
@@ -19777,9 +20114,69 @@ window.faturaRotulo = function (it, y, m, on, curto) {
 .pt-t { color: var(--text-muted); } .pt-t b { color: var(--text); }
 .pt-f { color: var(--text); font-weight: 600; } .pt-f b { font-weight: 700; }
 .pt-n { margin: 8px 0 0; color: var(--text-muted); font-size: .82rem; line-height: 1.45; }
+.cambio-linha { margin: 10px 0 0; font-size: .8rem; }
+.fm-mes { margin: 0 0 12px; padding: 10px 14px; border-radius: 14px; background: var(--surface-warm); }
+.fm-mes .pt-l { font-size: .86rem; padding: 7px 0; }
+.fm-mes .pt-l > div { flex: none; }
+.fm-mes .pt-l b { white-space: normal; text-align: right; }
+.fm-mes .pt-l b span { white-space: nowrap; }
 .pt-panel { margin-top: 16px; }
 .mg-linha { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
 .mg-linha select { width: auto; }
 </style>
+<script>
+// ══════════════════════════════════════════════════════════════════════
+// v104 · fechamento do mês: fecha ao abrir o app, avisa quando um lançamento
+// muda um mês fechado (toast na hora e aviso no Radar).
+// ══════════════════════════════════════════════════════════════════════
+(function () {
+  const pronto = () => typeof currentUser !== 'undefined' && currentUser && typeof db !== 'undefined' && db && db.events;
+  const desenha = window.renderAll;
+  window.renderAll = function () {
+    try { if (pronto() && fecharMesesPendentes()) saveDB(); } catch (e) { console.warn('[v104 fechar]', e); }
+    try { if (pronto()) agendarCambio(); } catch (e) {}
+    return desenha.apply(this, arguments);
+  };
+  renderAll = window.renderAll;
+
+  let espera = null, vistos = null, dono = null;
+  const chave = l => l.map(x => x.t + '=' + x.marca);
+  const salva = window.saveDB;
+  window.saveDB = function () {
+    const r = salva.apply(this, arguments);
+    _mudancasVer++;
+    clearTimeout(espera);
+    espera = setTimeout(() => {
+      try {
+        if (!pronto()) { vistos = null; return; }
+        const l = mesesMudados(), k = chave(l);
+        const novos = dono === currentUser && vistos ? l.filter((x, i) => !vistos.includes(k[i])) : [];
+        vistos = k; dono = currentUser;
+        if (novos.length) toast(`${nomeMes(novos[0].t)} já estava fechado. Decida na Início se quer atualizar a história.`, 'info', 5500);
+      } catch (e) { console.warn('[v104 aviso]', e); }
+    }, 700);
+    return r;
+  };
+  saveDB = window.saveDB;
+
+  const radar = window.computeRadar;
+  if (typeof radar === 'function') computeRadar = window.computeRadar = function () {
+    const base = radar.apply(this, arguments);
+    try {
+      const l = mesesMudados();
+      if (l.length) {
+        const p = l[0].campos.find(c => c.nome === 'Patrimônio'), id = `fechado:${l[0].t}:${l[0].marca}`.replace(/[^\w:.=|-]/g, '_').slice(0, 120);
+        if (!((db.radar && db.radar.ignorados) || {})[id]) base.unshift({
+          id, ritmo: 'mes', nivel: 'aviso', icone: '🗓️',
+          titulo: `${nomeMes(l[0].t)} mudou depois de fechado`,
+          texto: p ? `O patrimônio do fim do mês passaria de ${fmt(p.antes)} para ${fmt(p.agora)}.` : `${l[0].campos[0].nome}: de ${fmt(l[0].campos[0].antes)} para ${fmt(l[0].campos[0].agora)}.`,
+          acoes: [{ rotulo: 'Rever', fn: 'reverMesesFechados()' }]
+        });
+      }
+    } catch (e) { console.warn('[v104 radar]', e); }
+    return base;
+  };
+})();
+</script>
 </body>
 </html>
