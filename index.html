@@ -2856,7 +2856,8 @@
         <li>No <strong>assistente</strong>: <em>gastei 32 no ifood</em> — ele confirma antes de lançar.</li>
         <li><strong>Android</strong> (app instalado): em qualquer app, toque em Compartilhar → FinanceApp. Serve para a notificação de compra do banco.</li>
         <li><strong>iPhone</strong>: no app Atalhos, crie um atalho que abre <code id="linkLancar">…?lancar=</code> seguido do texto ditado.</li>
-        <li>Segure o ícone do app para <strong>Novo gasto</strong> ou <strong>Nova entrada</strong>.</li>
+        <li>Segure o ícone do app para <strong>Novo gasto</strong>, <strong>Nova entrada</strong> ou <strong>Enviar ao widget</strong>.</li>
+        <li><strong>Widget “Livre para gastar”</strong> (Android, app do Claude): em Livre para gastar, toque em Enviar ao widget e escolha o widget. Vão só os totais do mês, nunca os lançamentos.</li>
       </ul>
     </div>
 
@@ -6204,7 +6205,7 @@ if (document.readyState === 'loading') {
 
 <script>
 // ── [17] Versão visível ─────────────────────────────────────────────────
-const APP_VERSION = 'v108';
+const APP_VERSION = 'v109';
 // v107: a IA opcional da v106 saiu do app; apaga a chave e o uso que ela guardava neste aparelho
 try { Object.keys(localStorage).filter(k => k.startsWith('financeapp_ia_v1_')).forEach(k => localStorage.removeItem(k)); } catch (e) { /* sem acesso */ }
 // Data fixa do release (antes era new Date() — mostrava sempre "hoje",
@@ -12933,7 +12934,8 @@ function openLivreModal() {
     <div class="input-group" style="margin-top:16px"><label for="mgValor">Quanto quero guardar por mês (opcional)</label>
       <div class="mg-linha"><input id="mgValor" type="text" inputmode="decimal" placeholder="vazio = não separar nada" value="${g ? escapeHtml(g.tipo === 'pct' ? String(g.valor).replace('.', ',') : fmtInput(g.valor)) : ''}">
         <select id="mgTipo" aria-label="Como calcular"><option value="valor">reais</option><option value="pct" ${g && g.tipo === 'pct' ? 'selected' : ''}>% do que entra</option></select></div>
-      <small class="muted" style="display:block;margin-top:4px;font-size:.75rem">O app separa esse valor antes de dizer quanto está livre. Ele não move dinheiro nem lança aporte.</small></div>`, {
+      <small class="muted" style="display:block;margin-top:4px;font-size:.75rem">O app separa esse valor antes de dizer quanto está livre. Ele não move dinheiro nem lança aporte.</small></div>
+    ${l.atual ? `<button type="button" class="btn" style="width:100%;min-height:44px" onclick="enviarAoWidget()">Enviar ao widget</button>` : ''}`, {
     confirmLabel: 'Salvar',
     onConfirm: () => {
       const raw = document.getElementById('mgValor').value.replace('%', '').trim(), tipo = document.getElementById('mgTipo').value;
@@ -14719,6 +14721,7 @@ function abrirCompartilhadoPendente() {
   try { p = JSON.parse(sessionStorage.getItem('financeapp_lancar') || 'null'); } catch (e) { p = null; }
   if (!p || typeof currentUser === 'undefined' || !currentUser) return;
   try { sessionStorage.removeItem('financeapp_lancar'); } catch (e) {}
+  if (p.acao === 'widget') { const h = new Date(); currentYear = h.getFullYear(); currentMonth = h.getMonth(); return openLivreModal(); }   // v109
   openQuickAdd(['entrada', 'guardar'].includes(p.acao) ? p.acao : 'gasto');
   if (p.texto) { document.getElementById('qaTexto').value = p.texto; qaAplicarTexto(); }
 }
@@ -20965,5 +20968,33 @@ function depoisDeInvest() {
 .lg-info { margin-top: 8px; font-size: .86rem; line-height: 1.5; color: var(--text-muted); }
 .lg-info > div + div { margin-top: 4px; }
 </style>
+<script>
+// ══════════════════════════════════════════════════════════════════════
+// v109 · WIDGET "LIVRE PARA GASTAR" (app do Claude no Android). O widget não
+// lê os dados do app: a pessoa compartilha este resumo com ele. Só totais de
+// hoje; o formato é lido por lerResumo() no widget.js — não mude um sem o outro.
+// ══════════════════════════════════════════════════════════════════════
+function textoResumoWidget() {
+  const h = new Date(), Y = h.getFullYear(), M = h.getMonth(), p2 = n => String(n).padStart(2, '0');
+  const n = v => (Math.round(v * 100) / 100).toFixed(2).replace('.', ','), data = (t, dia) => `${p2(dia)}/${p2(t % 12 + 1)}/${Math.floor(t / 12)}`;
+  const det = patrimonioDetalhe(Y, M), reserva = det.carteira.reserva, partes = [`Resumo ${data(Y * 12 + M, h.getDate())}`, `livre ${n(livreParaGastar(Y, M).livre)}`];
+  det.faturas.slice(0, 4).forEach(f => {
+    const nome = methodLabel(f.metodo).replace(/[;\d]/g, '').replace(/cart[aã]o|cr[eé]dito|\bde\b/gi, ' ').replace(/\s+/g, ' ').trim().slice(0, 20), fecha = datasFatura(f.metodo, f.tf).fecha;
+    partes.push(`fatura ${nome ? nome + ' ' : ''}${data(f.tv, f.dia)} ${n(f.valor)}${f.previsto > 0.004 ? ` prevista ${n(f.valor + f.previsto)}` : ''}${fecha ? ` fecha ${fecha}/${Math.floor(f.tf / 12)}` : ''}`);
+  });
+  if (reserva > 0.004) { const m = coberturaReserva(reserva, Y, M).meses; partes.push(`reserva ${n(reserva)}${m ? ` cobre ${(Math.round(m * 10) / 10).toString().replace('.', ',')}` : ''}`); }
+  return partes.join('; ');
+}
+async function enviarAoWidget() {
+  const text = textoResumoWidget();
+  if (navigator.share) {
+    try { await navigator.share({ text }); return; } catch (e) { if (e && e.name === 'AbortError') return; }
+  }
+  try { await navigator.clipboard.writeText(text); toast('Resumo copiado. No widget, toque em Atualizar e cole.', 'success', 4500); }
+  catch (e) { modal.show('Resumo para o widget', `<p class="muted" style="margin:0 0 10px;font-size:.88rem">Copie e cole no widget, em Atualizar.</p><textarea readonly rows="4" style="width:100%">${escapeHtml(text)}</textarea>`, { showFooter: false }); }
+}
+window.textoResumoWidget = textoResumoWidget;
+window.enviarAoWidget = enviarAoWidget;
+</script>
 </body>
 </html>

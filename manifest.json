@@ -59,6 +59,17 @@
           "sizes": "192x192"
         }
       ]
+    },
+    {
+      "name": "Enviar ao widget",
+      "short_name": "Widget",
+      "url": "./?acao=widget",
+      "icons": [
+        {
+          "src": "icon-192.png",
+          "sizes": "192x192"
+        }
+      ]
     }
   ]
 }
