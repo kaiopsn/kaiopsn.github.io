@@ -2849,6 +2849,11 @@
       </select>
     </div>
 
+    <div class="panel" id="widgetsPanel">
+      <h2>Widgets</h2>
+      <div id="widgetsBox"></div>
+    </div>
+
     <div class="panel">
       <h2>Lançar mais rápido</h2>
       <ul class="muted" style="font-size: 0.88rem; margin: 0; padding-left: 18px; line-height: 1.6;">
@@ -2857,7 +2862,6 @@
         <li><strong>Android</strong> (app instalado): em qualquer app, toque em Compartilhar → FinanceApp. Serve para a notificação de compra do banco.</li>
         <li><strong>iPhone</strong>: no app Atalhos, crie um atalho que abre <code id="linkLancar">…?lancar=</code> seguido do texto ditado.</li>
         <li>Segure o ícone do app para <strong>Novo gasto</strong>, <strong>Nova entrada</strong> ou <strong>Enviar ao widget</strong>.</li>
-        <li><strong>Widget “Livre para gastar”</strong> (Android, app do Claude): em Livre para gastar, toque em Enviar ao widget e escolha o widget. Vão só os totais do mês, nunca os lançamentos.</li>
       </ul>
     </div>
 
@@ -6205,7 +6209,7 @@ if (document.readyState === 'loading') {
 
 <script>
 // ── [17] Versão visível ─────────────────────────────────────────────────
-const APP_VERSION = 'v109';
+const APP_VERSION = 'v110';
 // v107: a IA opcional da v106 saiu do app; apaga a chave e o uso que ela guardava neste aparelho
 try { Object.keys(localStorage).filter(k => k.startsWith('financeapp_ia_v1_')).forEach(k => localStorage.removeItem(k)); } catch (e) { /* sem acesso */ }
 // Data fixa do release (antes era new Date() — mostrava sempre "hoje",
@@ -17568,7 +17572,7 @@ window.desfazerRealizada = desfazerRealizada;
     if (!box) { box = document.createElement('div'); box.id = 'invNovo'; ($('invSub') || pg.firstElementChild).insertAdjacentElement('afterend', box); }
     const cm = getCarteiraMercado();
     box.innerHTML = htmlTopo(cm)
-      + `<section class="panel" id="ivOnde">${htmlOnde(cm)}</section>`
+      + `<section class="panel" id="ivOnde">${htmlOnde(cm)}</section><div id="invIOS2"></div>`
       + htmlRebal() + `<div id="ivCdiBox">${htmlCdi()}</div>` + `<div id="ivMovsBox">${htmlMovs()}</div>` + htmlParcelas(cm);
   }
   window.ivAbrirMes = i => { mesAberto = mesAberto === i ? null : i; const el = $('ivMovsBox'); if (el) el.innerHTML = htmlMovs(); };
@@ -18725,19 +18729,21 @@ button.ios-mini { cursor: pointer; }
       const fc = fats.filter(f => f.conta === c.id);
       return linha(av(c.nome, c.cor), esc(c.nome), atual ? 'saldo de hoje' : `fim de ${mes}`, fmt(v), fc.length ? `fatura ${fmt(fc.reduce((a, f) => a + f.valor, 0))} · dia ${Math.min(...fc.map(f => f.dia))}` : null, "navTo('config')", v < 0 ? 'neg' : '');
     }).join('');
+    const editavel = c => atual && !!getInvestClass(c.id);   // v110: tocar no investimento já abre a edição
     const linhasCl = gruposInvest(classes.map(x => x.c)).map(g => {   // v108: uma linha por investimento, com os lugares embaixo
       const itens = g.classes.map(c => classes.find(x => x.c === c)), v = itens.reduce((a, x) => a + x.v, 0), c = g.base || g.classes[0];
       const cob = c.reserve ? coberturaReserva(v, Y, M) : null, comValor = itens.filter(x => x.v > 0.004);
       const lug = comValor.length > 1 || comValor.some(x => !ehBase(x.c) || x.c.onde) ? comValor.map(x => ehBase(x.c) && !x.c.onde ? 'sem lugar definido' : esc(nomeLugar(x.c))).join(', ') : '';
       const sub = c.reserve ? (cob.meses ? `cobre ${cob.meses.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} ${Math.round(cob.meses * 10) / 10 < 2 ? 'mês' : 'meses'}` : lug ? '' : 'reserva de emergência') : lug ? '' : ((pt => pt ? `informado em ${pt.date.split('-').reverse().slice(0, 2).join('/')}` : 'investimento')(pontoDaClasse(c, Y * 12 + M)));
       const dol = det.carteira.dolares || {}, usd = g.classes.reduce((a, x) => a + (dol[x.id] || 0), 0);   // v104
-      return { v, h: linha(av(g.nome, c.color), esc(g.nome), [lug, usd > 0 ? fmtUSD(usd) : '', sub].filter(Boolean).join(' · '), fmt(v), null, "navTo('investimentos')") };
+      return { v, h: linha(av(g.nome, c.color), esc(g.nome), [lug, usd > 0 ? fmtUSD(usd) : '', sub].filter(Boolean).join(' · '), fmt(v), editavel(c) ? 'editar ›' : null, editavel(c) ? `abrirLugares(${jsArg(c.id)})` : "navTo('investimentos')") };
     }).sort((a, b) => b.v - a.v).map(x => x.h).join('');
     const linhaDev = dev > 0 ? linha(av('↩', '#8E8E93'), 'Talvez tenha que devolver', typeof ondeDevolver === 'function' ? ondeDevolver(Y, M) : '', '−' + fmt(dev), null, 'abrirConferirSaldos()') : '';
     const graf = linha(`<span class="ios-av" style="--c:var(--text-muted)"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round"><path d="M5 20V12"/><path d="M12 20V5"/><path d="M19 20v-9"/></svg></span>`, 'Ver gráficos', 'Por conta e evolução do patrimônio', null, null, "iosGraficos()");
     const linhasFat = det.faturas.map(f => linha(av(methodLabel(f.metodo), '#8E8E93'), `Fatura ${esc(methodLabel(f.metodo))}`, subFatura(f), '−' + fmt(f.valor), null, "navTo('gastos')")).join('')
       + (Math.abs(det.agendado) >= 0.005 ? linha(av('→', '#8E8E93'), 'Aporte com data futura', 'ainda não saiu da conta', '−' + fmt(det.agendado), null, "navTo('gastos')") : '');
-    let resto = `<div class="ios-sec">Contas</div><div class="ios-lista">${linhasConta}${linhasCl}${linhasFat}${linhaDev}${graf}</div>`;
+    let resto = `<div class="ios-sec">Contas</div><div class="ios-lista">${linhasConta}${linhasFat}${linhaDev}${linhasCl ? '' : graf}</div>`
+      + (linhasCl ? `<div class="ios-sec">Investimentos<button type="button" class="ios-mais" onclick="navTo('investimentos')">ver tudo ›</button></div><div class="ios-lista">${linhasCl}${graf}</div>` : '');
     const ponte = ponteHTML(Y, M);
     if (ponte) resto += `<div class="ios-sec">O que mudou em ${mes}</div><div class="ios-card">${ponte}</div>`;
     if (typeof planejarHTMLios === 'function') resto += planejarHTMLios(linha);   // v105: simuladores
@@ -19028,9 +19034,9 @@ button.ios-mini { cursor: pointer; }
     const x = i => (i / Math.max(1, pts.length - 1)) * W, y = v => H - 8 - ((v - mn) / amp) * (H - 22);
     const linha = pts.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(p.v).toFixed(1)}`).join(' ');
     const sobe = vs[vs.length - 1] >= vs[0], cor = sobe ? 'var(--pos)' : 'var(--neg)';
-    return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="ivGrad" x1="0" y1="0" x2="0" y2="1">
+    return `<div class="gx" tabindex="0" role="group" aria-label="Evolução mês a mês. Use as setas para ler cada mês." data-gx="${esc(JSON.stringify(pts.map(p => [p.t, Math.round(p.v * 100) / 100, +(y(p.v) / H * 100).toFixed(1)])))}"><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="ivGrad" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="${cor}" stop-opacity=".22"/><stop offset="1" stop-color="${cor}" stop-opacity="0"/></linearGradient></defs>
-      <path d="${linha} L${W},${H} L0,${H} Z" fill="url(#ivGrad)"/><path d="${linha}" fill="none" stroke="${cor}" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/></svg>`;
+      <path d="${linha} L${W},${H} L0,${H} Z" fill="url(#ivGrad)"/><path d="${linha}" fill="none" stroke="${cor}" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/></svg><i class="gx-l"></i><i class="gx-p"></i></div>`;
   }
   function invHTML() {
     const cm = getCarteiraMercado(), rend = cm.mercado - cm.aplicado, temM = cm.temMercado && !cm.legado;
@@ -19059,7 +19065,7 @@ button.ios-mini { cursor: pointer; }
         <div class="ios-leg">${fat.map(f => `<div class="ios-leg-i"><i style="background:${f.cor}"></i><span>${esc(f.nome)}</span><b>${pct1(f.v / cm.mercado * 100)}${f.alvo ? ` <small style="font-weight:500">/ ${pct1(f.alvo)}</small>` : ''}</b></div>`).join('')}</div></div>
         ${fat.some(f => f.alvo) ? '<p class="ios-nota" style="margin:10px 0 0">Depois da barra: o seu alvo para cada um.</p>' : ''}</div>`;
     }
-    return topo + evol + dist;
+    return { topo, fim: evol + dist };
   }
   window.ivIosSel = id => { sel = id; montarInv(); };
   window.ivIosMeses = n => { meses = n; montarInv(); };
@@ -19068,7 +19074,9 @@ button.ios-mini { cursor: pointer; }
     if (!pg || !novo || !celular() || typeof currentUser === 'undefined' || !currentUser || !db || !db.events) return;
     let el = $('invIOS');
     if (!el) { el = document.createElement('div'); el.id = 'invIOS'; novo.insertAdjacentElement('beforebegin', el); }
-    el.innerHTML = invHTML();
+    const h = invHTML(), f = $('invIOS2');   // v110: gráficos depois da lista
+    el.innerHTML = h.topo;
+    if (f) f.innerHTML = h.fim;
     pg.classList.add('ios-pronto');
   }
 
@@ -19153,7 +19161,7 @@ button.ios-mini { cursor: pointer; }
     pend = false;
     if (!celular() || typeof currentUser === 'undefined' || !currentUser) return;
     try {
-      const inv = $('investimentos'); if (inv && inv.classList.contains('active')) { if (!$('invIOS') || !$('invIOS').childElementCount) montarInv(); seccionar($('invNovo')); }
+      const inv = $('investimentos'); if (inv && inv.classList.contains('active')) { if (!$('invIOS') || !$('invIOS').childElementCount || ($('invIOS2') && !$('invIOS2').childElementCount)) montarInv(); seccionar($('invNovo')); }
       const mt = $('metas'); if (mt && mt.classList.contains('active')) { if (!$('metasIOS') || !$('metasIOS').childElementCount || !mt.querySelector('#metasIOS + #goalsList, #metasIOS')) montarMetas(); }
       const an = $('anual'); if (an && an.classList.contains('active')) { montarAnualSe(); seccionar($('anualTopo')); seccionar($('anualFim')); }
     } catch (e) { console.warn('[v93]', e); }
@@ -19165,7 +19173,7 @@ button.ios-mini { cursor: pointer; }
     if (sig !== anualAssinatura || !$('anIOS') || !$('anIOS').isConnected) { anualAssinatura = sig; montarAnual(); }
   }
   function agendar() { if (pend) return; pend = true; setTimeout(tudo, 30); }   // v99: timer (rAF para em aba oculta)
-  const obs = new MutationObserver(muts => { if (muts.some(m => !(m.target.closest && m.target.closest('#invIOS, #metasIOS, #anIOS')))) agendar(); });
+  const obs = new MutationObserver(muts => { if (muts.some(m => !(m.target.closest && m.target.closest('#invIOS, #invIOS2, #metasIOS, #anIOS')))) agendar(); });
   function ligar() { ['investimentos', 'metas', 'anual'].forEach(id => { const el = $(id); if (el && !el.dataset.v93) { el.dataset.v93 = '1'; obs.observe(el, { childList: true, subtree: true }); } }); }
   // Topos recalculam quando os dados mudam (renderizações das abas)
   const ri = window.renderInvest;
@@ -19239,6 +19247,8 @@ button.ios-mini { cursor: pointer; }
     cal: '<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16"/><path d="M9 3v4"/><path d="M15 3v4"/>',
     sino: '<path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 20a2 2 0 0 0 4 0"/>',
     raio: '<path d="M13 3L5 14h6l-1 7 8-11h-6z"/>',
+    widget: '<rect x="4" y="4" width="7" height="7" rx="2"/><rect x="13" y="4" width="7" height="7" rx="2"/><rect x="4" y="13" width="16" height="7" rx="2"/>',
+    grafico: '<path d="M4 17l5-5 4 3 7-8"/><path d="M15 7h5v5"/>',
     banco: '<path d="M3 10l9-6 9 6"/><path d="M5 10v8"/><path d="M10 10v8"/><path d="M14 10v8"/><path d="M19 10v8"/><path d="M3 20h18"/>',
     teclado: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10"/>',
     pessoas: '<circle cx="9" cy="8" r="3"/><path d="M3 20a6 6 0 0 1 12 0"/><path d="M16 5a3 3 0 0 1 0 6"/><path d="M21 20a6 6 0 0 0-4-5.6"/>',
@@ -19252,6 +19262,7 @@ button.ios-mini { cursor: pointer; }
   // título do painel → [grupo, ícone, cor, resumo]
   const MAPA = [
     [/suas contas/i, 'Seu dinheiro', 'banco', '#0A84FF', 'Saldos e pontos de partida'],
+    [/^widgets/i, 'Seu dinheiro', 'widget', '#C9A227', 'Livre para gastar e dólar na tela inicial'],
     [/alertas/i, 'Seu dinheiro', 'sino', '#FF9F0A', 'Avisos do Radar que você criou'],
     [/lançar mais rápido/i, 'Seu dinheiro', 'raio', '#BF5AF2', 'Atalhos do +'],
     [/backup dos dados/i, 'Dados', 'backup', '#30D158', 'Exportar, importar, extrato do banco'],
@@ -19293,7 +19304,8 @@ button.ios-mini { cursor: pointer; }
     const temaEscuro = document.documentElement.dataset.theme === 'dark';
     el.innerHTML = `<div class="cfg-perfil"><span class="ios-av" style="--c:var(--text)">${esc(u[0].toUpperCase())}</span>
         <div><b>${esc(u.charAt(0).toUpperCase() + u.slice(1))}</b><span>Dados salvos só neste aparelho · ${APP_VERSION}</span></div></div>`
-      + ORDEM.filter(g => grupos[g]).map(g => `<div class="cfg-grupo">${esc(g)}</div><div class="ios-lista">${grupos[g].map(x =>
+      + ORDEM.filter(g => grupos[g]).map(g => `<div class="cfg-grupo">${esc(g)}</div><div class="ios-lista">${g === 'Seu dinheiro' ? `<div class="ios-row" role="button" tabindex="0" onclick="navTo('investimentos')" onkeydown="if(event.key==='Enter') navTo('investimentos')">${ico('grafico', '#30D158')}
+          <div class="ios-row-t"><div class="ios-row-n">Investimentos e reserva</div><div class="ios-row-s">Corrigir valores, lugares e tirar dinheiro</div></div><span class="ios-row-chev">›</span></div>` : ''}${grupos[g].map(x =>
         `<div class="ios-row${x.perigo ? ' perigo' : ''}" role="button" tabindex="0" onclick="cfgAbrir(${jsArg(x.i)})" onkeydown="if(event.key==='Enter') cfgAbrir(${jsArg(x.i)})">${ico(x.ic, x.cor)}
           <div class="ios-row-t"><div class="ios-row-n">${esc(x.t)}</div>${x.sub ? `<div class="ios-row-s">${x.ic === 'lua' ? (temaEscuro ? 'Escuro' : 'Claro') : esc(x.sub)}</div>` : ''}</div><span class="ios-row-chev">›</span></div>`).join('')}</div>`).join('');
     pg.classList.add('ios-pronto');
@@ -19707,7 +19719,7 @@ button.ios-mini { cursor: pointer; }
       <div class="ios-sec">Patrimônio</div>${seg}
       <div class="ios-card"><div class="ios-graf-l">No fim de cada mês</div><div class="ios-graf-v">${fmt(H.total)}</div>
         <div class="ios-graf-d ${dif >= 0 ? 'pos' : 'neg'}">${dif >= 0 ? '+' : '−'}${fmt(Math.abs(dif))} ${pts.length < meses ? `desde ${monthsFull[pts[0].t % 12].toLowerCase()}` : `em ${meses === 12 ? '1 ano' : '6 meses'}`}</div>
-        <div class="gr-barras">${barras}</div>
+        <div class="gr-barras" data-gx="${esc(JSON.stringify(pts.map(p => [p.t, Math.round(p.v * 100) / 100])))}">${barras}</div>
         <p class="ios-nota" style="margin:10px 0 0">Contas + investimentos − faturas em aberto no fim de cada mês. Hoje: a mesma conta da Início.</p></div>
       <div class="ios-sec">Entradas e gastos</div>
       <div class="ios-card"><div class="gr-barras" style="height:140px;margin-top:4px">${pares}</div>
@@ -20996,5 +21008,203 @@ async function enviarAoWidget() {
 window.textoResumoWidget = textoResumoWidget;
 window.enviarAoWidget = enviarAoWidget;
 </script>
+<script>
+// v110 · painel Widgets em Configurações: prévia com os valores de agora e envio
+(function () {
+  function desenhar() {
+    const el = document.getElementById('widgetsBox');
+    if (!el || typeof currentUser === 'undefined' || !currentUser || !db || !db.events) return;
+    const h = new Date(), Y = h.getFullYear(), M = h.getMonth(), l = livreParaGastar(Y, M), neg = l.livre < -0.004, inteiro = v => window.__ocultarValores ? 'R$ ••••' : 'R$ ' + Math.floor(Math.abs(v)).toLocaleString('pt-BR');
+    const f = patrimonioDetalhe(Y, M).faturas[0], q = cotacaoDolar(todayISO()), mes = t => monthsFull[t % 12].slice(0, 3);
+    el.innerHTML = `<p class="muted" style="font-size:.88rem;margin:0 0 12px">Para a tela inicial do Android, pelo app do Claude.</p>
+      <div class="wg-previas">
+        <div class="wg" aria-label="Prévia do widget Livre para gastar"><span>${neg ? 'Passou do mês' : 'Livre por dia'}</span><b>${neg ? '−' : ''}${inteiro(neg ? l.livre : l.porDia || 0)}</b><small>${neg ? 'acima das entradas' : `${inteiro(l.livre)} até o fim do mês`}</small>
+          ${f ? `<div class="wg-fat"><i><em>${mes(f.tv)}</em>${f.dia}</i><span>Fatura<br><strong>${inteiro(Math.round(f.valor))}</strong></span></div>` : ''}</div>
+        <div class="wg" aria-label="Prévia do widget Dólar e CDI"><span>Dólar</span><b>${q ? 'R$ ' + q.valor.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : 'e CDI'}</b><small>${q ? 'e CDI ao ano' : 'atualiza sozinho'}</small>
+          <svg viewBox="0 0 100 36" preserveAspectRatio="none" aria-hidden="true"><path d="M2 26 C14 8 24 6 32 12 S44 33 54 28 S72 16 80 20 S92 12 98 14" fill="none" stroke="#E0B94D" stroke-width="2.4" stroke-linecap="round" vector-effect="non-scaling-stroke"/></svg></div>
+      </div>
+      <button type="button" class="btn primary wg-bt" onclick="enviarAoWidget()">Enviar valores ao widget</button>
+      <ul class="muted wg-passos">
+        <li><strong>Livre para gastar</strong> mostra os valores do último envio: toque no botão e escolha o widget no Compartilhar. Vão só os totais do mês, nunca os lançamentos.</li>
+        <li><strong>Dólar e CDI</strong> atualiza sozinho.</li>
+        <li>Para colocar na tela: no app do Claude, abra o widget em Artefatos e toque em adicionar à tela inicial.</li>
+      </ul>`;
+  }
+  window.renderWidgetsPanel = desenhar;
+  const ra = window.renderAll;
+  renderAll = window.renderAll = function () { const r = ra.apply(this, arguments); try { desenhar(); } catch (e) { console.warn('[v110 widgets]', e); } return r; };
+  document.addEventListener('click', e => { if (e.target.closest('[data-tab="config"], #configIOS .ios-row')) setTimeout(() => { try { desenhar(); } catch (x) {} }, 30); }, true);
+})();
+</script>
+<style id="v110-widgets">
+.ios-sec + .ios-lista .ios-row-v small { white-space: nowrap; }
+.wg-previas { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; max-width: 420px; }
+.wg { display: flex; flex-direction: column; min-height: 172px; padding: 16px; border-radius: 22px; background: #14120E; color: #F6F1E5; border: 1px solid #453F30; line-height: 1.25; }
+.wg > span, .wg small { font-size: .8rem; color: #C2BAA8; }
+.wg > b { font-size: 1.55rem; letter-spacing: -.02em; margin: 2px 0; white-space: nowrap; }
+.wg-fat { display: flex; align-items: center; gap: 10px; margin-top: auto; font-size: .8rem; }
+.wg-fat i { width: 44px; flex: none; border-radius: 10px; overflow: hidden; background: #EDE8DC; color: #1B1606; font: 700 .95rem/1.5 var(--font-body); text-align: center; }
+.wg-fat em { display: block; background: #E0B94D; font: 600 .74rem/1.5 var(--font-body); }
+.wg svg { width: 100%; height: 52px; margin-top: auto; }
+.wg-bt { width: 100%; max-width: 420px; min-height: 46px; margin-top: 12px; }
+.wg-passos { margin: 14px 0 0; padding-left: 18px; font-size: .86rem; line-height: 1.55; }
+.wg-passos li + li { margin-top: 6px; }
+</style>
+<script>
+// ══════════════════════════════════════════════════════════════════════
+// v110 · MOVIMENTO — valores que rolam até o número novo ao salvar, dedo no
+// gráfico de evolução para ler cada mês, janelas e botões com mola, barras e
+// rosca que crescem ao abrir a tela. Só aparência: nenhum cálculo passa aqui,
+// e o texto final é sempre o que a tela desenhou. Quem pede menos movimento no
+// aparelho (prefers-reduced-motion) vê tudo parado.
+// ══════════════════════════════════════════════════════════════════════
+(function () {
+  const parado = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // ── 1. Valores que rolam ─────────────────────────────────────────────
+  const ONDE = '.ios-hero .ios-v, .ios-livre-v, .ios-row-v, .ios-graf-v, .lg-tot, .lg-lugar b, .money-total';
+  const RX = /R\$\s?([\d.]+,\d{2})/;
+  const txt = (el, q) => { const x = el && el.querySelector(q); return x ? x.textContent.trim() : ''; };
+  const noDoValor = el => { const it = document.createTreeWalker(el, NodeFilter.SHOW_TEXT); let n; while ((n = it.nextNode())) if (RX.test(n.data)) return n; return null; };
+  const numero = s => { const m = RX.exec(s); return m ? Number(m[1].replace(/\./g, '').replace(',', '.')) * (/[−-]\s?R\$/.test(s) ? -1 : 1) : null; };
+  function visiveis() {
+    const m = new Map(), vistos = {};
+    document.querySelectorAll(ONDE).forEach(el => {
+      if (!el.offsetParent) return;
+      const r = el.getBoundingClientRect();
+      if (r.bottom < 0 || r.top > innerHeight) return;
+      const n = noDoValor(el), v = n ? numero(n.data) : null;
+      if (v == null) return;
+      const g = el.closest('.lg-grupo'), tela = el.closest('.content');
+      let k = [tela ? tela.id : '', el.className || el.tagName, txt(g, '.lg-nome'), txt(el.closest('.ios-row'), '.ios-row-n'), txt(el.closest('.lg-lugar'), 'span'), txt(el.closest('.ios-hero'), '.ios-l')].join('|');
+      vistos[k] = (vistos[k] || 0) + 1; k += '#' + vistos[k];
+      m.set(k, { n, v });
+    });
+    return m;
+  }
+  function rolar(n, de, ate) {
+    const fim = n.data, casa = RX.exec(fim)[1], t0 = performance.now(), T = 450;
+    const passo = agora => {
+      const p = Math.min(1, (agora - t0) / T), v = Math.abs(de + (ate - de) * (1 - Math.pow(1 - p, 3)));
+      if (!n.isConnected) return;
+      n.data = p < 1 ? fim.replace(casa, v.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })) : fim;
+      if (p < 1) requestAnimationFrame(passo);
+    };
+    n.data = fim.replace(casa, Math.abs(de).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+    requestAnimationFrame(passo);
+    setTimeout(() => { if (n.isConnected) n.data = fim; }, T + 250);   // aba escondida não roda rAF
+  }
+  let antes = null;
+  const salva = window.saveDB;
+  saveDB = window.saveDB = function () {
+    if (!antes && !parado() && !document.hidden && !window.__ocultarValores) {
+      try {
+        antes = visiveis();
+        const mes = currentYear * 12 + currentMonth;
+        // depois que a tela se redesenhar, ainda antes de aparecer
+        queueMicrotask(() => {
+          const a = antes; antes = null;
+          if (currentYear * 12 + currentMonth !== mes) return;
+          try { visiveis().forEach((x, k) => { const o = a.get(k); if (o && o.n !== x.n && Math.abs(o.v - x.v) >= 0.005 && (o.v < 0) === (x.v < 0)) rolar(x.n, o.v, x.v); }); } catch (e) { console.warn('[v110 valores]', e); }
+        });
+      } catch (e) { antes = null; }
+    }
+    return salva.apply(this, arguments);
+  };
+
+  // ── 2. Dedo (ou mouse, ou setas) no gráfico de evolução ──────────────
+  let ativo = null;
+  function largar() {
+    if (!ativo) return;
+    const { card, orig, el } = ativo; ativo = null;
+    el.classList.remove('gx-on'); el.querySelectorAll('.gx-sel').forEach(x => x.classList.remove('gx-sel'));
+    ['l', 'v', 'd'].forEach(k => { const e = card.querySelector('.ios-graf-' + k); if (e) { e.innerHTML = orig[k][0]; e.className = orig[k][1]; } });
+  }
+  function ler(el, i) {
+    const pts = JSON.parse(el.dataset.gx), card = el.closest('.ios-card');
+    if (!card || pts.length < 2) return;
+    i = Math.max(0, Math.min(pts.length - 1, i));
+    if (ativo && ativo.el !== el) largar();
+    if (ativo && ativo.i === i) return;
+    const p = k => card.querySelector('.ios-graf-' + k);
+    if (!ativo) ativo = { el, card, orig: { l: [p('l').innerHTML, p('l').className], v: [p('v').innerHTML, p('v').className], d: [p('d').innerHTML, p('d').className] } };
+    ativo.i = i;
+    const [t, v, y] = pts[i], dif = i ? v - pts[i - 1][1] : null;
+    p('l').textContent = i === pts.length - 1 ? 'Hoje' : `Fim de ${monthsFull[t % 12].toLowerCase()} de ${Math.floor(t / 12)}`;
+    p('v').textContent = (v < 0 ? '−' : '') + fmt(Math.abs(v));
+    p('d').className = 'ios-graf-d ' + (dif == null || Math.abs(dif) < 0.005 ? '' : dif > 0 ? 'pos' : 'neg');
+    p('d').textContent = dif == null ? 'primeiro mês do gráfico' : Math.abs(dif) < 0.005 ? 'igual ao mês anterior' : `${dif > 0 ? '+' : '−'}${fmt(Math.abs(dif))} no mês`;
+    el.classList.add('gx-on');
+    if (y != null) { el.style.setProperty('--x', (i / (pts.length - 1) * 100) + '%'); el.style.setProperty('--y', y + '%'); }
+    else el.querySelectorAll('.gr-col').forEach((c, k) => c.classList.toggle('gx-sel', k === i));
+  }
+  function mover(e) {
+    const el = e.target.closest && e.target.closest('[data-gx]') || (ativo && e.buttons ? ativo.el : null);
+    if (!el) return largar();
+    const r = el.getBoundingClientRect(), n = JSON.parse(el.dataset.gx).length, x = (e.clientX - r.left) / r.width;
+    ler(el, el.classList.contains('gx') ? Math.round(x * (n - 1)) : Math.floor(x * n));
+  }
+  document.addEventListener('pointerdown', e => { if (e.target.closest && e.target.closest('[data-gx]')) mover(e); });
+  document.addEventListener('pointermove', e => { if (ativo || (e.target.closest && e.target.closest('[data-gx]'))) mover(e); });
+  document.addEventListener('pointerup', e => { if (e.pointerType !== 'mouse') largar(); });
+  document.addEventListener('pointercancel', largar);
+  document.addEventListener('keydown', e => {
+    const el = document.activeElement;
+    if (!el || !el.classList || !el.classList.contains('gx') || !/^Arrow(Left|Right)$/.test(e.key)) return;
+    e.preventDefault(); e.stopPropagation();
+    const n = JSON.parse(el.dataset.gx).length;
+    ler(el, (ativo && ativo.el === el ? ativo.i : n - 1) + (e.key === 'ArrowLeft' ? -1 : ativo ? 1 : 0));
+  }, true);
+  document.addEventListener('focusout', e => { if (ativo && e.target === ativo.el) largar(); });
+
+  // ── 4. Barras, rosca e linha crescem ao abrir a tela ─────────────────
+  const entrar = (el, ms) => { if (!el || parado()) return; el.classList.remove('entra'); void el.offsetWidth; el.classList.add('entra'); clearTimeout(el._entra); el._entra = setTimeout(() => el.classList.remove('entra'), ms || 1000); };
+  document.addEventListener('click', e => { const b = e.target.closest && e.target.closest('.tabBtn[data-tab]'); if (b) entrar(document.getElementById(b.dataset.tab)); }, true);
+  window.addEventListener('load', () => entrar(document.querySelector('.content.active'), 1600));
+  [['iosGraficos', 'graficosIOS'], ['iosGrafMeses', 'graficosIOS'], ['ivIosMeses', 'invIOS2'], ['ivIosSel', 'invIOS2']].forEach(([fn, id]) => {
+    const o = window[fn];
+    if (typeof o === 'function') window[fn] = function () { const r = o.apply(this, arguments); entrar(document.getElementById(id)); return r; };
+  });
+})();
+</script>
+<style id="v110-movimento">
+:root { --mola: cubic-bezier(.3, 1.25, .5, 1); }
+@supports (transition-timing-function: linear(0, 1)) { :root { --mola: linear(0, 0.098, 0.306, 0.531, 0.726, 0.871, 0.965, 1.018, 1.042, 1.046, 1.04, 1.03, 1.02, 1.011, 1.005, 1.001, 0.999, 0.998, 0.998, 0.998, 0.999, 0.999, 1, 1, 1); } }
+.gx { position: relative; margin-top: 10px; cursor: crosshair; outline-offset: 6px; border-radius: 8px; }
+.gx, .gr-barras[data-gx] { touch-action: pan-y; -webkit-user-select: none; user-select: none; }
+.ios-graf .gx svg { margin-top: 0; }
+.gx-l, .gx-p { position: absolute; left: var(--x, 100%); opacity: 0; pointer-events: none; }
+.gx-l { top: 0; bottom: 0; width: 1px; background: var(--text-muted); }
+.gx-p { top: var(--y, 0); width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 50%; background: var(--text); border: 3px solid var(--surface); box-sizing: content-box; margin: -9px 0 0 -9px; }
+.gx-on .gx-l { opacity: .5; } .gx-on .gx-p { opacity: 1; }
+.gr-barras.gx-on .gr-col i { opacity: .45; } .gr-barras.gx-on .gr-col.gx-sel i { opacity: 1; background: var(--primary); }
+.ios-graf-v, .ios-row-v, .lg-tot, .ios-livre-v, .ios-hero .ios-v { font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: no-preference) {
+  /* 3 · mola: a janela sobe e assenta; o botão afunda rápido e volta solto */
+  .modal-overlay.show #modalBox { animation: molaJanela .5s var(--mola) !important; }
+  #quickAddOverlay.show #quickAddCard { animation: molaFolha .5s var(--mola); }
+  @keyframes molaJanela { from { transform: translateY(26px) scale(.965); } to { transform: none; } }
+  @keyframes molaFolha { from { transform: translateY(56px); } to { transform: none; } }
+  .btn, .ios-pill, .ios-row, .lg-lugar, .lg-seg button, .bnav-btn, #fab, .bnav-add { transition: transform .45s var(--mola), background .15s ease, color .15s ease, box-shadow .18s ease; }
+  .btn:active, .ios-pill:active, .lg-seg button:active, .bnav-btn:active { transform: scale(.95); transition-duration: .09s; }
+  .ios-row[role="button"]:active, .lg-lugar:active { transform: scale(.985); transition-duration: .09s; }
+  #fab:active, .bnav-add:active { transform: scale(.9); transition-duration: .09s; }
+  /* 4 · crescer ao abrir */
+  .entra .ios-barra, .entra .money-bar, .entra .fx-barra, .entra .iv-barra { animation: cresceLado .65s cubic-bezier(.2, .8, .3, 1) both; }
+  .entra .mt-barra span, .entra .an-cat-barra span, .entra .an-mes-barra span, .entra .money-prog span, .entra .desafio-barra span { transform-origin: left; animation: cresceX .65s cubic-bezier(.2, .8, .3, 1) both; }
+  .entra .ios-rosca circle { animation: cresceArco .75s cubic-bezier(.2, .8, .3, 1); }
+  .entra .gx svg { animation: revela .75s cubic-bezier(.3, .6, .3, 1) both; }
+  .entra .gr-col > i, .entra .gr-par i { transform-origin: bottom; animation: cresceY .6s cubic-bezier(.2, .8, .3, 1) both; }
+  @keyframes cresceLado { from { clip-path: inset(0 100% 0 0 round 999px); } to { clip-path: inset(0 0 0 0 round 999px); } }
+  @keyframes cresceX { from { transform: scaleX(0); } }
+  @keyframes cresceY { from { transform: scaleY(0); } }
+  @keyframes cresceArco { from { stroke-dasharray: 0 264; } }
+  @keyframes revela { from { clip-path: inset(-12px 100% -12px -12px); } to { clip-path: inset(-12px); } }
+}
+@media (prefers-reduced-motion: no-preference) and (max-width: 768px) {
+  /* folha presa embaixo: o balanço da mola não mostra fresta */
+  .modal-overlay.show #modalBox { animation: molaFolha .5s var(--mola) !important; box-shadow: 0 60px 0 0 var(--surface); }
+  #quickAddOverlay.show #quickAddCard { box-shadow: 0 60px 0 0 var(--surface); }
+}
+</style>
 </body>
 </html>
