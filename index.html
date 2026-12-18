@@ -6209,7 +6209,7 @@ if (document.readyState === 'loading') {
 
 <script>
 // ── [17] Versão visível ─────────────────────────────────────────────────
-const APP_VERSION = 'v110';
+const APP_VERSION = 'v111';
 // v107: a IA opcional da v106 saiu do app; apaga a chave e o uso que ela guardava neste aparelho
 try { Object.keys(localStorage).filter(k => k.startsWith('financeapp_ia_v1_')).forEach(k => localStorage.removeItem(k)); } catch (e) { /* sem acesso */ }
 // Data fixa do release (antes era new Date() — mostrava sempre "hoje",
@@ -7678,6 +7678,7 @@ function getMonthData(year, month) {
         ...inst,
         date: dataNoMes(inst.date, year, month),   // v91: a parcela do mês, no dia da compra
         type: 'parc',
+        _compraDoMes: parc === 1 && String(isoDay(inst.date) || '').slice(0, 7) === `${year}-${String(month + 1).padStart(2, '0')}`,   // v111: a própria compra
         detail: `${parc}/${inst.totalOriginal || inst.total}`,   // v91: quitada antes, a parcela segue como 3/10
         _remaining: remaining,
         _remainingValue: remainingValue,
@@ -7830,6 +7831,24 @@ function faturaDaCompra(metodoId, y, m, dia) {
   if (dia > Math.min(fecha, new Date(y, m + 1, 0).getDate())) tf += 1;
   return { fecha, venc, tf, tv: venc > fecha ? tf : tf + 1 };
 }
+// v111 · DIA EM QUE CONTA. A 2ª parcela em diante já está na fatura desde que
+// ela abre (virada do mês, ou o dia seguinte ao fechamento) — o banco não espera
+// o dia da compra. Vale para a fatura, o patrimônio e o "até hoje". A data
+// mostrada na lista continua a da compra. Fixos e compras seguem o próprio dia.
+function diaQueConta(it, y, m) {
+  const ult = new Date(y, m + 1, 0).getDate(), s = isoDay(it && it.date), dia = s ? Math.min(ult, Number(s.slice(8, 10)) || 1) : 1;
+  if (!it || it.type !== 'parc' || methodKind(it.method) !== 'credit') return dia;
+  if (it._compraDoMes != null ? it._compraDoMes : /^1\//.test(String(it.detail || ''))) return dia;
+  const f = diaFechamento(it.method), fecha = f == null ? null : Math.min(f, ult);
+  return fecha != null && dia > fecha ? fecha + 1 : 1;
+}
+// A mesma regra em data (AAAA-MM-DD), para comparar com hoje
+function dataQueConta(it) {
+  const s = isoDay(it && it.date);
+  if (!s) return '';
+  const [y, m] = s.split('-').map(Number);
+  return `${s.slice(0, 8)}${String(diaQueConta(it, y, m - 1)).padStart(2, '0')}`;
+}
 // Compras no crédito dos meses [t0, t1] com a fatura de cada uma
 function comprasCreditoComFatura(t0, t1) {
   const out = [];
@@ -7841,7 +7860,7 @@ function comprasCreditoComFatura(t0, t1) {
       const dia = s ? Math.min(ult, Number(s.slice(8, 10)) || 1) : 1;
       const f = faturaDaCompra(it.method, y, m, dia);
       if (it.faturaMais === 1) { f.tf += 1; f.tv += 1; }   // v86: "foi para a próxima fatura"
-      out.push({ it, metodo: it.method, y, m, dia, ...f });
+      out.push({ it, metodo: it.method, y, m, dia, entra: diaQueConta(it, y, m), ...f });
     });
   }
   return out;
@@ -8445,7 +8464,7 @@ function faturasEmAberto(y, m, ateDia) {
     if (c.tv < t || (c.tv === t && dv <= dia)) return;   // já paga
     const k = c.metodo + '|' + c.tv;
     const f = por[k] || (por[k] = { metodo: c.metodo, tv: c.tv, tf: c.tf, dia: dv, conta: contaDoMetodo(c.metodo), valor: 0, previsto: 0 });
-    if (c.y * 12 + c.m === t && c.dia > dia) f.previsto += c.it.value;   // v105: ainda vai acontecer, mas cai nesta fatura
+    if (c.y * 12 + c.m === t && c.entra > dia) f.previsto += c.it.value;   // v105: ainda vai acontecer, mas cai nesta fatura
     else f.valor += c.it.value;
   });
   return Object.values(por).filter(f => Math.abs(f.valor) >= 0.005).sort((a, b) => a.tv - b.tv || a.dia - b.dia);
@@ -8607,7 +8626,7 @@ function ponteDoMes(y, m) {
   }
   let de = patrimonioVivo(ya, ma);
   const ate = patrimonioVivo(y, m), d = getMonthData(y, m);
-  const soma = l => (l || []).filter(i => diaNoMes(i, y, m) <= ate.dia).reduce((a, i) => a + i.value, 0);
+  const soma = l => (l || []).filter(i => diaQueConta(i, y, m) <= ate.dia).reduce((a, i) => a + i.value, 0);
   const entradas = soma(d.income), gastos = soma(d.items), linhas = [];
   const add = (tipo, nome, valor) => { if (Math.abs(valor) >= 0.005) linhas.push({ tipo, nome, valor }); };
   let rendimento = 0;
@@ -12894,7 +12913,7 @@ function metaGuardarDe(entradas) {
 }
 function livreParaGastar(y, m) {
   const d = getMonthData(y, m), h = new Date(), t = y * 12 + m, tH = h.getFullYear() * 12 + h.getMonth(), atual = t === tH;
-  const soma = l => l.reduce((a, i) => a + i.value, 0), futuro = l => atual ? soma(l.filter(i => diaNoMes(i, y, m) > h.getDate())) : 0;
+  const soma = l => l.reduce((a, i) => a + i.value, 0), futuro = l => atual ? soma(l.filter(i => diaQueConta(i, y, m) > h.getDate())) : 0;
   const ehConta = i => i.type === 'fixo' || i.type === 'parc';
   const contas = d.items.filter(ehConta), avulsos = d.items.filter(i => !ehConta(i));
   const guardado = d.investido, meta = t >= tH ? metaGuardarDe(d.entradas) : 0;
@@ -15730,12 +15749,12 @@ function ansFatura(t, n) {
     const fecha = diaFechamento(m.id);
     const tfAberta = fecha != null && D > Math.min(fecha, new Date(Y, M + 1, 0).getDate()) ? Y * 12 + M + 1 : Y * 12 + M;
     const abertas = comprasCreditoDoMes(Math.floor(tfAberta / 12), tfAberta % 12);
-    const atual = (abertas[m.id] || []).reduce((s, i) => s + i.value, 0);
-    const dt = datasFatura(m.id, tfAberta);
+    const total = (abertas[m.id] || []).reduce((s, i) => s + i.value, 0), atual = (abertas[m.id] || []).filter(i => dataQueConta(i) <= todayISO()).reduce((s, i) => s + i.value, 0);   // v111
+    const dt = datasFatura(m.id, tfAberta), vai = total - atual > 0.004 ? `, e deve fechar com ${fmt(total)}` : '';
     const pg = aPagar.find(f => f.metodo === m.id);
     const partes = [dt.fecha
-      ? `Fatura de ${dt.mesVence.toLowerCase()} (aberta, fecha ${dt.fecha}): <span class="num">${fmt(atual)}</span> até agora — vence ${dt.vence}`
-      : `Fatura de ${dt.mesVence.toLowerCase()} (compras de ${mes}): <span class="num">${fmt(atual)}</span> até agora — vence ${dt.vence}`];
+      ? `Fatura de ${dt.mesVence.toLowerCase()} (aberta, fecha ${dt.fecha}): <span class="num">${fmt(atual)}</span> até agora${vai} — vence ${dt.vence}`
+      : `Fatura de ${dt.mesVence.toLowerCase()} (compras de ${mes}): <span class="num">${fmt(atual)}</span> até agora${vai} — vence ${dt.vence}`];
     if (pg) partes.push(pg.dia >= D ? `A pagar este mês: ${fmt(pg.valor)} no dia ${pg.dia}` : `A anterior (${fmt(pg.valor)}) venceu dia ${pg.dia}`);
     return `<strong>${escapeHtml(m.label)}</strong><br>${assistLista(partes)}`;
   }).join('<br><br>');
@@ -19836,7 +19855,8 @@ button.ios-mini { cursor: pointer; }
     }
     const hoje = todayISO(), dia = i => isoDay(i.date) || '';
     const feitos = l.filter(i => dia(i) <= hoje).sort((a, b) => dia(b).localeCompare(dia(a)) || Math.abs(b.value) - Math.abs(a.value));
-    const previstos = l.filter(i => dia(i) > hoje).sort((a, b) => dia(a).localeCompare(dia(b)));
+    const futuros = l.filter(i => dia(i) > hoje).sort((a, b) => dia(a).localeCompare(dia(b)));
+    const naFatura = futuros.filter(i => dataQueConta(i) <= hoje), previstos = futuros.filter(i => !naFatura.includes(i));   // v111
     const grupos = [];
     feitos.forEach(i => { const k = dia(i); const g = grupos[grupos.length - 1]; if (g && g.k === k) g.it.push(i); else grupos.push({ k, it: [i] }); });
     let out = grupos.map(g => {
@@ -19845,6 +19865,7 @@ button.ios-mini { cursor: pointer; }
       const sai = g.it.filter(i => !i._entrada && !i._aporte).reduce((a, i) => a + i.value, 0), ent = g.it.filter(i => i._entrada).reduce((a, i) => a + i.value, 0);
       return `<div class="ios-dia">${esc(rot)}${sai ? ` · −${fmt(sai)}` : ''}${ent ? ` · +${fmt(ent)}` : ''}</div><div class="ios-lista">${g.it.map(i => linhaItem(i, false)).join('')}</div>`;
     }).join('');
+    if (naFatura.length) out += `<div class="ios-dia">Parcelas já na fatura · −${fmt(naFatura.reduce((a, i) => a + i.value, 0))}</div><div class="ios-lista">${naFatura.map(i => linhaItem(i, false)).join('')}</div>`;
     if (previstos.length) {
       const sai = previstos.filter(i => !i._entrada && !i._aporte).reduce((a, i) => a + i.value, 0);
       out += `<div class="ios-dia">Ainda este mês${sai ? ` · −${fmt(sai)}` : ''}</div><div class="ios-lista">${previstos.map(i => linhaItem(i, true)).join('')}</div>`;
@@ -19857,7 +19878,7 @@ button.ios-mini { cursor: pointer; }
     const metodos = getMethods().filter(m => m.kind === 'credit').map(m => m.id);
     const cards = metodos.map(id => {
       const itensA = aberta[id] || [], totA = itensA.reduce((a, i) => a + i.value, 0), pg = pagar.find(f => f.metodo === id);
-      const hojeI = todayISO(), ehAtual = Y * 12 + M === tHojeAbs(), ateHojeA = itensA.filter(i => (isoDay(i.date) || '') <= hojeI).reduce((a, i) => a + i.value, 0);   // v105: igual à Início
+      const hojeI = todayISO(), ehAtual = Y * 12 + M === tHojeAbs(), ateHojeA = itensA.filter(i => dataQueConta(i) <= hojeI).reduce((a, i) => a + i.value, 0);   // v105: igual à Início
       if (!totA && !pg) return '';
       const dt = datasFatura(id, Y * 12 + M), nome = methodLabel(id);
       return `<button type="button" class="gs-cartao${activeMethodFilter === id ? ' on' : ''}" onclick="gsCartao(${jsArg(id)})">${av(nome, (getMethod(id) || {}).color)}
@@ -19868,7 +19889,7 @@ button.ios-mini { cursor: pointer; }
     // v105: o que ainda vai cair na fatura aberta (toque em "ainda vão entrar")
     let lista = '';
     if (prevAberto && Y * 12 + M === tHojeAbs()) {
-      const hojeI = todayISO(), itens = (aberta[prevAberto] || []).filter(i => (isoDay(i.date) || '') > hojeI).sort((a, b) => String(a.date).localeCompare(String(b.date)));
+      const hojeI = todayISO(), itens = (aberta[prevAberto] || []).filter(i => dataQueConta(i) > hojeI).sort((a, b) => String(a.date).localeCompare(String(b.date)));
       const tipo = i => i.type === 'fixo' ? 'fixo' : i.type === 'parc' ? `parcela ${esc(i.detail || '')}` : 'com data futura';
       if (itens.length) lista = `<div class="ios-sec" style="margin-top:4px">Ainda vão entrar · ${esc(methodLabel(prevAberto))}</div>
         <div class="ios-lista gs-prev">${itens.map(i => `<div class="ios-row" role="button" tabindex="0" onclick="iosAcoes(${jsArg(i.id)})" onkeydown="if(event.key==='Enter') iosAcoes(${jsArg(i.id)})">${av(i.desc, getCategoryColor(i.cat), methodLabel(i.method))}
@@ -19884,7 +19905,7 @@ button.ios-mini { cursor: pointer; }
     if (!el || !pg || !celular() || typeof currentUser === 'undefined' || !currentUser || !db || !db.events) return;
     const Y = currentYear, M = currentMonth, d = getMonthData(Y, M), hoje = todayISO();
     const atual = new Date().getFullYear() === Y && new Date().getMonth() === M;
-    const ateHoje = d.items.filter(i => (isoDay(i.date) || '') <= hoje).reduce((a, i) => a + i.value, 0);
+    const ateHoje = d.items.filter(i => dataQueConta(i) <= hoje).reduce((a, i) => a + i.value, 0);
     const foco = document.activeElement && document.activeElement.id === 'iosBusca';
     const nAtivos = (activeMethodFilter !== 'all') + !!contaSel + !!catSel + (ordem !== 'data');
     const tags = [];
